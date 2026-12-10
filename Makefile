@@ -46,6 +46,13 @@ check: $(O)/lib.o $(O)/lib-min.o $(TESTS) $(O)/sj2c
 	tests/sj2c.sh $(O)/sj2c
 	tools/embedded.sh "$(CC)" $(O)
 
+# FUZZ_RUNS mutated inputs under the sanitizers
+FUZZ_RUNS = 20000
+fuzz: shoji.h tools/sj2c.c tests/fuzz.c
+	@mkdir -p build/san
+	$(CC) $(WARN) -O1 -g $(SAN) -I. -o build/san/fuzz tests/fuzz.c
+	cd build/san && ./fuzz -n $(FUZZ_RUNS) ../../examples/*.sj
+
 idle: $(O)/settings
 	tests/idle.sh $(O)/settings
 
@@ -87,4 +94,4 @@ size: shoji.h
 clean:
 	rm -rf build
 
-.PHONY: all check idle sanitize golden-update dist-check size clean examples
+.PHONY: all check idle fuzz sanitize golden-update dist-check size clean examples

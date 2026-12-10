@@ -51,15 +51,18 @@ static sj_style_desc out_styles[MAX_STYLES];  /* per node combination, emitted *
 static int n_out;
 
 static jmp_buf *sj2c_on_error;                /* set: errors jump here instead of exiting */
+static int sj2c_quiet;                        /* errors are not printed */
 
 static void fail(int l, int c, const char *fmt, ...)
 {
     va_list ap;
-    fprintf(stderr, "%s:%d:%d: error: ", path, l, c);
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    fputc('\n', stderr);
+    if (!sj2c_quiet) {
+        fprintf(stderr, "%s:%d:%d: error: ", path, l, c);
+        va_start(ap, fmt);
+        vfprintf(stderr, fmt, ap);
+        va_end(ap);
+        fputc('\n', stderr);
+    }
     if (sj2c_on_error) longjmp(*sj2c_on_error, 1);
     exit(1);
 }

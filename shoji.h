@@ -3428,6 +3428,7 @@ static void sj__thumb(const sj_ctx *c, int len, int32_t view, int32_t content, i
                       int *pos, int *size)
 {
     int min = SJ__MIN(len, sj__px(c, SJ__BAR_MIN));
+    if (view < 0) view = 0;                       /* a squeezed area: then content > view > ... */
     *size = content > view ? SJ__MAX(min, (int)((int64_t)len * view / content)) : len;
     *pos = content > view ? (int)((int64_t)(len - *size) * off / (content - view)) : 0;
 }

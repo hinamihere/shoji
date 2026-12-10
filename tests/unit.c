@@ -842,6 +842,22 @@ static void test_dialog(void)
 }
 
 /* Field 5: password, maxlen 4, 10 chars wide. Field 6: plain. */
+/* Found by the fuzzer: an empty list squeezed thinner than its border has a
+   negative inner height, and its bar divided by the content, 0. Run under
+   make sanitize. */
+static void test_squeezed(void)
+{
+    static const sj_node_desc nodes[] = {
+        { SJ_K_WINDOW, 0, 0, 0, 0, 2, 0xFFFF, 0xFFFF, 0, 50, 50, {0, 0, 0, 0}, 0, 0, 0 },
+        { SJ_K_LIST,   0, 0, 0, 0, 2, 0,      0xFFFF, 7, -1, 1,  {0, 0, 0, 0}, 0, 1, 0 },
+    };
+    static const int32_t args[] = { 5 };
+    static const sj_layout_static L = { SJ_FORMAT_VERSION, 2, 1, nodes, args, "", 1, NULL, 0 };
+    sj_ctx *ui = t_open(&T, &L, 50, 50, 512);
+    sj_frame(ui);
+    CHECK(sj_error(ui) == NULL);
+}
+
 static void test_password(void)
 {
     static const sj_node_desc nodes[] = {
@@ -953,6 +969,7 @@ int main(void)
     test_preedit();
     test_dialog();
     test_password();
+    test_squeezed();
     printf("unit: %d checks, %d failed\n", t_checks, t_fails);
     return t_fails != 0;
 }
