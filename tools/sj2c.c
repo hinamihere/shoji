@@ -26,13 +26,14 @@ static const char *path, *src;
 static long src_len, pos;
 static int line = 1, col = 1;
 
-static struct {
+typedef struct token {
     int  type, line, col;
     long ival;
     unsigned long color;                      /* T_COLOR: 0xAARRGGBB */
     char text[MAX_TEXT + 1];                  /* identifier or decoded string */
     int  len;
-} tok;
+} token;
+static token tok;
 
 static sj_node_desc nodes[MAX_NODES];
 static char id_names[MAX_NODES][64];          /* per node; "" = anonymous */
@@ -49,6 +50,10 @@ static int n_ustyles;
 static int kind_style[SJ_K_COUNT];            /* 1 + ustyles index of `style <kind>`, or 0 */
 static sj_style_desc out_styles[MAX_STYLES];  /* per node combination, emitted */
 static int n_out;
+
+/* IDs inside repeat { } are numbered per name: T0, T1, ... */
+static struct { char name[56]; int next; } rep_ids[MAX_NODES];
+static int n_rep_ids, rep_depth;
 
 static jmp_buf *sj2c_on_error;                /* set: errors jump here instead of exiting */
 static int sj2c_quiet;                        /* errors are not printed */
@@ -261,7 +266,7 @@ static const char *const keywords[] = {
     "stretch", "checked", "group", "value", "step", "password", "placeholder", "maxlen",
     "chars", "rows", "default", "cancel", "noresize", "disabled", "notab", "x", "y", "both",
     "radios", "horizontal", "bg", "fg", "accent", "border", "radius", "fontsize", "inset", "hover",
-    "pressed", "font", "focus", "dialog", "theme", NULL
+    "pressed", "font", "focus", "dialog", "theme", "repeat", NULL
 };
 
 static int is_keyword(const char *s)
@@ -284,6 +289,12 @@ static void take_id(int i)
     int k;
     uint32_t h;
     if (tok.type != T_IDENT || is_keyword(tok.text)) FAIL("expected an ID, got %s", describe());
+    if (rep_depth) {
+        if (strlen(tok.text) > 48) FAIL("an ID in a repeat is at most 48 characters");
+        for (k = 0; k < n_rep_ids && strcmp(rep_ids[k].name, tok.text); k++) {}
+        if (k == n_rep_ids) { strcpy(rep_ids[k].name, tok.text); rep_ids[k].next = 0; n_rep_ids++; }
+        snprintf(tok.text + strlen(tok.text), 8, "%d", rep_ids[k].next++);
+    }
     h = id_hash(tok.text);
     for (k = 0; k < n_nodes; k++) {
         if (!id_names[k][0]) continue;
@@ -820,13 +831,46 @@ static void node(int parent, int depth)
     nodes[i].end = (uint16_t)n_nodes;
 }
 
-static void children(int i, int depth)
+static void items(int i, int depth);
+
+/* repeat N { ... }: the block N times, read again each time */
+static void repeat(int i, int depth)
+{
+    static token at[MAX_DEPTH];
+    long n, k, save_pos;
+    int save_line, save_col, first;
+    next();
+    n = number(1, MAX_NODES, "the repeat count");
+    if (rep_depth >= MAX_DEPTH) FAIL("repeats nested more than %d deep", MAX_DEPTH);
+    expect(T_LBRACE, "'{'");
+    if (tok.type == T_RBRACE) FAIL("a repeat needs widgets inside");
+    at[rep_depth] = tok;
+    save_pos = pos; save_line = line; save_col = col;
+    first = n_nodes;
+    rep_depth++;
+    for (k = 0; k < n; k++) {
+        tok = at[rep_depth - 1];
+        pos = save_pos; line = save_line; col = save_col;
+        items(i, depth);
+        if (n_nodes == first) FAIL("a repeat needs widgets inside");
+    }
+    rep_depth--;
+    next();
+}
+
+static void items(int i, int depth)
 {
     while (tok.type != T_RBRACE) {
         if (tok.type == T_EOF) FAIL("missing '}'");
         if (is_property(tok.text)) FAIL("'%s' must come before the widgets in the block", tok.text);
-        node(i, depth + 1);
+        if (is("repeat")) repeat(i, depth);
+        else node(i, depth + 1);
     }
+}
+
+static void children(int i, int depth)
+{
+    items(i, depth);
     next();
     nodes[i].end = (uint16_t)n_nodes;
 }
@@ -840,6 +884,7 @@ static void parse(void)
     line = col = 1;
     memset(kind_style, 0, sizeof kind_style);
     memset(id_names, 0, sizeof id_names);
+    n_rep_ids = rep_depth = 0;
     if (!utf8_valid((const unsigned char *)src, src_len)) fail(1, 1, "the file is not valid UTF-8");
     next();
     if (is("shoji")) {
@@ -955,6 +1000,13 @@ static void emit(FILE *f, const char *prefix, const char *name)
             fprintf(f, "    %s = 0x%08x%s\n", id_names[order[k]], (unsigned)nodes[order[k]].id,
                     k + 1 < n_ids ? "," : "");
         fputs("};\n\n", f);
+    }
+    for (k = 0; k < n_rep_ids; k++) {         /* static const int t[] = T_IDS; */
+        int j;
+        fprintf(f, "#define %s_COUNT %d\n#define %s_IDS {", rep_ids[k].name, rep_ids[k].next, rep_ids[k].name);
+        for (j = 0; j < rep_ids[k].next; j++) fprintf(f, "%s%s%d", j ? ", " : " ", rep_ids[k].name, j);
+        fputs(" }\n", f);
+        if (k + 1 == n_rep_ids) fputc('\n', f);
     }
 
     fprintf(f, "static const char %s_strings[] =", prefix);

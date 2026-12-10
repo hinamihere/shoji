@@ -60,6 +60,9 @@ expect_error 'window { label "a"'                     '2:1: error: missing'
 expect_error 'shoji 2 window {}'                      '1:1: error: unknown format version'
 expect_error '// only a comment'                      '2:1: error: no window in the file'
 expect_error 'style window { fg #fff } window {}'     '1:7: error: only bg applies to the window'
+expect_error 'window { repeat 0 { label "a" } }'     '1:17: error: the repeat count must be'
+expect_error 'window { repeat 2 { } }'                '1:21: error: a repeat needs widgets inside'
+expect_error 'window { label T0 "a" repeat 2 { label T "b" } }' '1:40: error: T0 is used twice'
 expect_error 'window { theme blue }'                  "1:16: error: expected light or dark, got 'blue'"
 
 # a style nothing uses is a warning
@@ -105,10 +108,11 @@ window "All \u{2014} \"features\"" {
     tabs TB grow 1 { tab "One" { label "1" } tab "Two" TAB_2 { padding 4 label "2" } }
     image IMG size 32 32
     button B_3 "Warn" style warn
+    repeat 2 { row { repeat 3 { image TILE size 8 8 } } }
 }
 SJ
 if "$sj2c" -o "$dir/all.sj.h" "$dir/all.sj" 2> "$dir/err" && [ ! -s "$dir/err" ] &&
-   printf '#include "shoji.h"\n#include "all.sj.h"\nconst void *p = &all_layout;\n' > "$dir/use.c" &&
+   printf '#include "shoji.h"\n#include "all.sj.h"\nconst void *p = &all_layout;\nconst int t[TILE_COUNT] = TILE_IDS;\nconst int last = TILE5;\n' > "$dir/use.c" &&
    ${CC:-cc} -std=c99 -pedantic -Wall -Werror -I. -I"$dir" -fsyntax-only "$dir/use.c"; then
     grep -qF '{-10, 10, 2, 4}' "$dir/all.sj.h" 2>/dev/null || grep -qF '10, 20, 0, 40, -10, 10, 2, 4' "$dir/all.sj.h" ||
         { echo "sj2c: unexpected args in all.sj.h"; fails=$((fails + 1)); }
