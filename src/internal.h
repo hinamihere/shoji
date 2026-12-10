@@ -372,6 +372,9 @@ static int      sj__edit_key(sj_ctx *c, unsigned i, int key, int mods);
 static void     sj__edit_press(sj_ctx *c, unsigned i, int extend);
 static void     sj__edit_drag(sj_ctx *c, unsigned i);
 static sj_rect  sj__field_inner(sj_ctx *c, unsigned i);
+static int      sj__field_arg(const sj_ctx *c, unsigned i, unsigned k);
+static void     sj__field_draw_text(sj_ctx *c, unsigned i, sj_rect in, int fp, int x, uint32_t fg,
+                                    const char *s, int n);
 static void     sj__edit_draw(sj_ctx *c, unsigned i, sj_rect inner, uint32_t fg);
 static void     sj__edit_touched(sj_ctx *c, unsigned i);
 #endif

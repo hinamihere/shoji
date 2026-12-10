@@ -138,7 +138,8 @@ enum {
     SJ_K_IMAGE, SJ_K_DIALOG, SJ_K_COUNT
 };
 /* Args after the min/max ones, if any:
-   slider min max step [value]; radio [value]; list rows item...; dropdown item...
+   slider min max step [value]; radio [value]; list rows item...; dropdown item...;
+   text field [maxlen [chars]] (0: no limit, the theme's width)
    (items are offsets into strings) */
 
 enum { SJ_STYLE_NONE, SJ_STYLE_PRIMARY, SJ_STYLE_DANGER, SJ_STYLE_FLAT,
@@ -160,6 +161,7 @@ enum { SJ_A_DEFAULT, SJ_A_START, SJ_A_CENTER, SJ_A_END, SJ_A_STRETCH, SJ_A_BETWE
 #define SJ_F_SCROLL_X 0x0800u  /* scroll: horizontal          */
 #define SJ_F_SCROLL_Y 0x1000u  /* scroll: vertical            */
 #define SJ_F_ROW      0x2000u  /* radio group: side by side   */
+#define SJ_F_PASSWORD 0x4000u  /* text field: shows discs     */
 
 #define SJ_AUTO (-1)
 #define SJ_FILL (-2)
@@ -666,6 +668,9 @@ static int      sj__edit_key(sj_ctx *c, unsigned i, int key, int mods);
 static void     sj__edit_press(sj_ctx *c, unsigned i, int extend);
 static void     sj__edit_drag(sj_ctx *c, unsigned i);
 static sj_rect  sj__field_inner(sj_ctx *c, unsigned i);
+static int      sj__field_arg(const sj_ctx *c, unsigned i, unsigned k);
+static void     sj__field_draw_text(sj_ctx *c, unsigned i, sj_rect in, int fp, int x, uint32_t fg,
+                                    const char *s, int n);
 static void     sj__edit_draw(sj_ctx *c, unsigned i, sj_rect inner, uint32_t fg);
 static void     sj__edit_touched(sj_ctx *c, unsigned i);
 #endif
@@ -4466,10 +4471,13 @@ static void sj__w_measure(sj_ctx *c, unsigned i, int *w, int *h)
         *w = sj__px(c, c->theme->slider_w);
         *h = SJ__MAX(lh + 2 * py, sj__px(c, c->theme->thumb));
         break;
+#ifndef SJ_NO_TEXTFIELD
     case SJ_K_TEXTFIELD:                     /* independent of the text, so typing never relayouts */
-        *w = c->theme->field_chars * sj__text_width(c, fp, "n", 1) + 2 * px;
+        *w = (sj__field_arg(c, i, 1) ? sj__field_arg(c, i, 1) : c->theme->field_chars) *
+             sj__text_width(c, fp, "n", 1) + 2 * px;
         *h = lh + 2 * py;
         break;
+#endif
     default:
         *w = *h = 0;
         break;
@@ -4638,7 +4646,7 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
         sj__dl_rrect(c, r, rad, (vs & SJ__VS_DISABLED) ? th->disabled_bg : s->bg);
         sj__dl_border(c, r, rad, sj__pxb(c, s->border_w), c->focus == i ? s->accent : s->border);
         if (c->ed.node == i) sj__edit_draw(c, i, inner, fg);
-        else if (n) sj__draw_line(c, inner, fp, inner.x, fg, v, n);
+        else if (n) sj__field_draw_text(c, i, inner, fp, inner.x, fg, v, n);
         if (!n && c->desc[i].text != SJ__NONE)
             sj__draw_line(c, inner, fp, inner.x, th->placeholder, c->strings + c->desc[i].text,
                           (int)strlen(c->strings + c->desc[i].text));
@@ -5016,6 +5024,43 @@ static int sj__clean(const char *src, int n, char *dst, int room)
     return o;
 }
 
+/* Text field args: 0 maxlen in bytes, 1 width in chars; 0 when not given. */
+static int sj__field_arg(const sj_ctx *c, unsigned i, unsigned k)
+{
+    const sj_node_desc *d = &c->desc[i];
+    unsigned a = ((d->flags & SJ_F_MINMAX) ? 4u : 0u) + k;
+    return d->nargs > a ? (int)c->args[d->args + a] : 0;
+}
+
+/* A password field shows a disc per code point, each as wide as an "n". */
+static int sj__secret(const sj_ctx *c, unsigned i) { return (c->desc[i].flags & SJ_F_PASSWORD) != 0; }
+
+/* Width of s[0..n) as field i shows it. */
+static int sj__field_w(sj_ctx *c, unsigned i, int fp, const char *s, int n)
+{
+    int k = 0, cps = 0;
+    if (!sj__secret(c, i)) return sj__text_width(c, fp, s, n);
+    while (k < n) { sj__utf8_next(s, n, &k); cps++; }
+    return cps * sj__text_width(c, fp, "n", 1);
+}
+
+static void sj__field_draw_text(sj_ctx *c, unsigned i, sj_rect in, int fp, int x, uint32_t fg,
+                                const char *s, int n)
+{
+    int adv, d, k = 0;
+    sj_rect dot;
+    if (!sj__secret(c, i)) { sj__draw_line(c, in, fp, x, fg, s, n); return; }
+    adv = sj__text_width(c, fp, "n", 1);
+    d = SJ__MAX(3, adv * 3 / 5);
+    dot.w = dot.h = sj__c16(d);
+    dot.y = sj__c16(in.y + (in.h - d) / 2);
+    for (; k < n; x += adv) {
+        sj__utf8_next(s, n, &k);
+        dot.x = sj__c16(x + (adv - d) / 2);
+        if (dot.x >= in.x && dot.x + d <= in.x + in.w) sj__dl_rrect(c, dot, d / 2, fg);  /* whole discs only */
+    }
+}
+
 static sj_rect sj__field_inner(sj_ctx *c, unsigned i)
 {
     sj_rect r = sj__node_rect(c, i);
@@ -5029,7 +5074,7 @@ static sj_rect sj__edit_caret(sj_ctx *c, const sj__ebuf *b)
 {
     sj_rect r = sj__node_rect(c, c->ed.node), k;
     int fp = sj__fpx(c, sj__style_of(c, c->ed.node)), lh = sj__line_height(c, fp);
-    k.x = sj__c16(sj__field_inner(c, c->ed.node).x + sj__text_width(c, fp, b->s, c->ed.cursor) - c->ed.scroll);
+    k.x = sj__c16(sj__field_inner(c, c->ed.node).x + sj__field_w(c, c->ed.node, fp, b->s, c->ed.cursor) - c->ed.scroll);
     k.y = sj__c16(r.y + (r.h - lh) / 2);
     k.w = sj__c16(sj__zoom(c));
     k.h = sj__c16(lh);
@@ -5043,8 +5088,8 @@ static void sj__edit_rescroll(sj_ctx *c, const sj__ebuf *b)
     int W = sj__field_inner(c, e->node).w, cw = sj__zoom(c), s = e->scroll;
     int fp = sj__fpx(c, sj__style_of(c, e->node));
     int pw = sj__text_width(c, fp, e->pre, e->pre_len);
-    int cx = sj__text_width(c, fp, b->s, e->cursor) + sj__text_width(c, fp, e->pre, e->pre_caret);
-    int tw = sj__text_width(c, fp, b->s, b->len) + pw;
+    int cx = sj__field_w(c, e->node, fp, b->s, e->cursor) + sj__text_width(c, fp, e->pre, e->pre_caret);
+    int tw = sj__field_w(c, e->node, fp, b->s, b->len) + pw;
     int m = SJ__MIN(W / 4, 2 * sj__text_width(c, fp, "n", 1));
     if (cx - s < 0) s = SJ__MAX(0, cx - m);
     if (cx - s > W - cw) s = cx - W + cw + m;
@@ -5160,11 +5205,12 @@ static int sj__edit_replace(sj_ctx *c, int a, int b, const char *src, int n, int
     sj__edit *e = &c->ed;
     sj__ebuf B;
     char *rec = NULL;
-    int m;
+    int m, cap, max = sj__field_arg(c, e->node, 0);
     if (!sj__ebuf_get(c, e->node, &B, 1)) return 0;
     b = SJ__MIN(b, B.len);
     a = SJ__MIN(a, b);
-    m = sj__clean(src, n, NULL, B.cap - (B.len - (b - a)));
+    cap = max ? SJ__MIN(B.cap, max) : B.cap;
+    m = sj__clean(src, n, NULL, SJ__MAX(0, cap - (B.len - (b - a))));
     if (!m && a == b) return 0;
 #if SJ_UNDO_BYTES
     if (how != SJ__R_RAW) {
@@ -5255,7 +5301,7 @@ static int sj__edit_key(sj_ctx *c, unsigned i, int key, int mods)
             break;
         case SJ_KEY_C:
         case SJ_KEY_X:
-            if (a == z) break;
+            if (a == z || sj__secret(c, i)) break;
             sj__clip_set(c, SJ_CLIP_CLIPBOARD, b.s + a, z - a);
             if (key == SJ_KEY_X) sj__edit_replace(c, a, z, "", 0, SJ__R_EDIT);
             break;
@@ -5299,7 +5345,8 @@ static int sj__edit_hit(sj_ctx *c, const sj__ebuf *b, int x)
     int pos = 0, k = 0, fp = sj__fpx(c, sj__style_of(c, c->ed.node));
     x -= sj__field_inner(c, c->ed.node).x - c->ed.scroll;
     while (k < b->len) {
-        int at = k, adv = sj__advance(c, fp, sj__utf8_next(b->s, b->len, &k));
+        int at = k, cp = sj__utf8_next(b->s, b->len, &k);
+        int adv = sj__secret(c, c->ed.node) ? sj__text_width(c, fp, "n", 1) : sj__advance(c, fp, cp);
         if (x < pos + adv / 2) return at;
         pos += adv;
     }
@@ -5315,7 +5362,7 @@ static void sj__edit_press(sj_ctx *c, unsigned i, int extend)
     if (e->node != i) return;
     sj__edit_load(c, &b);
     p = sj__edit_hit(c, &b, c->mx);
-    if (c->clicks >= 3) {
+    if (c->clicks >= 3 || (c->clicks == 2 && sj__secret(c, i))) {   /* no word edges in a password */
         e->anchor = 0;
         sj__edit_move(c, b.len, 1);
     } else if (c->clicks == 2 && b.len) {
@@ -5362,18 +5409,18 @@ static void sj__edit_draw(sj_ctx *c, unsigned i, sj_rect in, uint32_t fg)
     a = SJ__MIN(e->anchor, e->cursor);
     z = SJ__MAX(e->anchor, e->cursor);
     if (a != z) {
-        k.x = sj__c16(x0 + sj__text_width(c, fp, b.s, a));
-        k.w = sj__c16(x0 + sj__text_width(c, fp, b.s, z) - k.x);
+        k.x = sj__c16(x0 + sj__field_w(c, i, fp, b.s, a));
+        k.w = sj__c16(x0 + sj__field_w(c, i, fp, b.s, z) - k.x);
         k.h = sj__c16(sj__line_height(c, fp));
         k.y = sj__c16(r.y + (r.h - k.h) / 2);
         sj__dl_rect(c, sj__intersect(k, in), sj__mix(s->bg, s->accent, 72));
     }
     if (e->pre_len) {                     /* before | composition, underlined | after */
-        int cx = x0 + sj__text_width(c, fp, b.s, e->cursor), pw = sj__text_width(c, fp, e->pre, e->pre_len);
+        int cx = x0 + sj__field_w(c, i, fp, b.s, e->cursor), pw = sj__text_width(c, fp, e->pre, e->pre_len);
         sj_rect u;
-        if (e->cursor) sj__draw_line(c, in, fp, x0, fg, b.s, e->cursor);
+        if (e->cursor) sj__field_draw_text(c, i, in, fp, x0, fg, b.s, e->cursor);
         sj__draw_line(c, in, fp, cx, fg, e->pre, e->pre_len);
-        if (b.len > e->cursor) sj__draw_line(c, in, fp, cx + pw, fg, b.s + e->cursor, b.len - e->cursor);
+        if (b.len > e->cursor) sj__field_draw_text(c, i, in, fp, cx + pw, fg, b.s + e->cursor, b.len - e->cursor);
         k = sj__edit_caret(c, &b);
         u.x = sj__c16(cx); u.w = sj__c16(pw); u.h = k.w;
         u.y = sj__c16(k.y + k.h - k.w);
@@ -5382,7 +5429,7 @@ static void sj__edit_draw(sj_ctx *c, unsigned i, sj_rect in, uint32_t fg)
         if (c->win_active) sj__dl_rect(c, k, fg);
         return;
     }
-    if (b.len) sj__draw_line(c, in, fp, x0, fg, b.s, b.len);
+    if (b.len) sj__field_draw_text(c, i, in, fp, x0, fg, b.s, b.len);
     if (a == z && e->caret_on && c->win_active) sj__dl_rect(c, sj__edit_caret(c, &b), fg);
 }
 
@@ -5410,7 +5457,7 @@ static int32_t sj__edit_frame(sj_ctx *c)
     sj__edit_rescroll(c, &b);
     if (e->primary && c->active != e->node) {
         e->primary = 0;
-        if (e->anchor != e->cursor)
+        if (e->anchor != e->cursor && !sj__secret(c, e->node))
             sj__clip_set(c, SJ_CLIP_PRIMARY, b.s + SJ__MIN(e->anchor, e->cursor),
                          SJ__MAX(e->anchor, e->cursor) - SJ__MIN(e->anchor, e->cursor));
     }

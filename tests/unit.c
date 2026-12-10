@@ -841,6 +841,60 @@ static void test_dialog(void)
     EXPECT_NONE(ui);
 }
 
+/* Field 5: password, maxlen 4, 10 chars wide. Field 6: plain. */
+static void test_password(void)
+{
+    static const sj_node_desc nodes[] = {
+        { SJ_K_WINDOW,    0, 0, 0, 0,             3, 0xFFFF, 0xFFFF, 0, 300, 100, {0, 0, 0, 0}, 0, 0, 0 },
+        { SJ_K_TEXTFIELD, 0, 0, 0, SJ_F_PASSWORD, 2, 0,      0xFFFF, 5, -1, -1,   {0, 0, 0, 0}, 0, 2, 0 },
+        { SJ_K_TEXTFIELD, 0, 0, 0, 0,             3, 0,      0xFFFF, 6, -1, -1,   {0, 0, 0, 0}, 0, 0, 0 },
+    };
+    static const int32_t args[] = { 4, 10 };
+    static const sj_layout_static L = { SJ_FORMAT_VERSION, 3, 2, nodes, args, "", 1, NULL, 0 };
+    static uint32_t snap[300 * 40];
+    char pw[32] = "", plain[32] = "";
+    sj_ctx *ui = t_open(&T, &L, 300, 100, 256);
+    sj_target target;
+    sj_rect r;
+    int y;
+    memset(&target, 0, sizeof target);
+    target.time_ms = t_time;
+    target.clip_set = t_clip_set;
+    target.clip_request = t_clip_request;
+    sj_set_target(ui, &target);
+    sj_bind_text(ui, 5, pw, sizeof pw);
+    sj_bind_text(ui, 6, plain, sizeof plain);
+    sj_frame(ui);
+    CHECK(ui->nodes[1].mw < ui->nodes[2].mw);     /* chars 10 against the theme's 20 */
+    CHECK_EQ(ui->nodes[1].mw - 16, (ui->nodes[2].mw - 16) / 2);
+    t_click(ui, 5);
+    sj_push_text(ui, "hello", 5);                  /* maxlen 4 bytes */
+    CHECK(!strcmp(pw, "hell"));
+    sj_push_text(ui, "x", 1);
+    CHECK(!strcmp(pw, "hell"));
+    t_key(ui, SJ_KEY_A, SJ_MOD_CTRL | SJ_MOD_SHORTCUT);
+    t_clip_which = -1;
+    t_key(ui, SJ_KEY_C, SJ_MOD_CTRL | SJ_MOD_SHORTCUT);
+    t_key(ui, SJ_KEY_X, SJ_MOD_CTRL | SJ_MOD_SHORTCUT);
+    sj_frame(ui);
+    CHECK_EQ(t_clip_which, -1);                    /* no copy, cut or PRIMARY */
+    CHECK(!strcmp(pw, "hell"));
+    sj_focus(ui, 0);
+    sj_frame(ui);
+    r = sj_get_rect(ui, 5);                        /* the same discs for any 4 characters */
+    for (y = 0; y < r.h; y++) memcpy(snap + y * 300, T.px + (r.y + y) * 300 + r.x, (size_t)r.w * 4);
+    strcpy(pw, "abcd");
+    sj_touch(ui, 5);
+    sj_frame(ui);
+    for (y = 0; y < r.h; y++) CHECK(!memcmp(snap + y * 300, T.px + (r.y + y) * 300 + r.x, (size_t)r.w * 4));
+    strcpy(pw, "ab");
+    sj_touch(ui, 5);
+    sj_frame(ui);
+    for (y = 0; y < r.h && !memcmp(snap + y * 300, T.px + (r.y + y) * 300 + r.x, (size_t)r.w * 4); y++) {}
+    CHECK(y < r.h);                                /* but fewer discs for fewer */
+    t_drain(ui);
+}
+
 static void test_preedit(void)
 {
     char buf[32] = "ab";
@@ -898,6 +952,7 @@ int main(void)
     test_compiled_out();
     test_preedit();
     test_dialog();
+    test_password();
     printf("unit: %d checks, %d failed\n", t_checks, t_fails);
     return t_fails != 0;
 }

@@ -313,7 +313,7 @@ static uint16_t take_string(void)
 }
 
 static const char *const unsupported[] = {
-    "palette", "stack", "group", "password", "maxlen", "chars", NULL
+    "palette", "stack", "group", NULL
 };
 
 static void not_yet(void)
@@ -332,6 +332,7 @@ typedef struct props {
     int range[4], n_range;                    /* slider: min max step [value] */
     int value, has_value;                     /* radio */
     int rows;                                 /* list */
+    int maxlen, chars;                        /* text field */
     int style;                                /* 0, 1 + built-in, or -(1 + user style) */
 } props;
 
@@ -479,6 +480,16 @@ static int property(int i, props *p)
         once(p, 1u << 14, "checked");
         next();
         d->flags |= SJ_F_CHECKED;
+    } else if (kind == SJ_K_TEXTFIELD && (is("maxlen") || is("chars"))) {
+        int m = is("maxlen");
+        once(p, m ? 1u << 21 : 1u << 22, tok.text);
+        next();
+        if (m) p->maxlen = (int)number(1, 0xFFFE, "maxlen");
+        else p->chars = (int)number(1, 32767, "chars");
+    } else if (kind == SJ_K_TEXTFIELD && is("password")) {
+        once(p, 1u << 23, "password");
+        next();
+        d->flags |= SJ_F_PASSWORD;
     } else if ((kind == SJ_K_TEXTFIELD || kind == SJ_K_LIST || kind == SJ_K_DROPDOWN) && is("placeholder")) {
         once(p, 1u << 14, "placeholder");
         next();
@@ -632,6 +643,10 @@ static void finish_props(int i, props *p)
     }
     if (d->kind == SJ_K_RADIO && p->has_value) args[n_args++] = p->value;
     if (d->kind == SJ_K_LIST) args[n_args++] = p->rows ? p->rows : 5;
+    if (d->kind == SJ_K_TEXTFIELD && (p->maxlen || p->chars)) {
+        args[n_args++] = p->maxlen;
+        if (p->chars) args[n_args++] = p->chars;
+    }
     resolve_style(i, p);
     d->nargs = (uint8_t)(n_args - d->args);
     if (!d->nargs) d->args = 0;
@@ -654,7 +669,8 @@ static int is_property(const char *s)
 {
     static const char *const names[] = { "size", "width", "height", "min", "max", "grow", "self",
         "hidden", "disabled", "notab", "style", "padding", "gap", "align", "noresize", "default",
-        "cancel", "checked", "placeholder", "step", "value", "rows", "x", "y", "both", "horizontal", NULL };
+        "cancel", "checked", "placeholder", "step", "value", "rows", "x", "y", "both", "horizontal",
+        "maxlen", "chars", "password", NULL };
     int k;
     if (tok.type != T_IDENT) return 0;
     for (k = 0; names[k]; k++) if (!strcmp(s, names[k])) return 1;
@@ -869,6 +885,7 @@ static void put_flags(FILE *f, unsigned fl)
         { SJ_F_DEFAULT, "SJ_F_DEFAULT" }, { SJ_F_CANCEL, "SJ_F_CANCEL" },
         { SJ_F_NOTAB, "SJ_F_NOTAB" }, { SJ_F_NORESIZE, "SJ_F_NORESIZE" },
         { SJ_F_SCROLL_X, "SJ_F_SCROLL_X" }, { SJ_F_SCROLL_Y, "SJ_F_SCROLL_Y" }, { SJ_F_ROW, "SJ_F_ROW" },
+        { SJ_F_PASSWORD, "SJ_F_PASSWORD" },
     };
     const char *sep = "";
     unsigned k;

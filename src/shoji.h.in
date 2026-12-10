@@ -138,7 +138,8 @@ enum {
     SJ_K_IMAGE, SJ_K_DIALOG, SJ_K_COUNT
 };
 /* Args after the min/max ones, if any:
-   slider min max step [value]; radio [value]; list rows item...; dropdown item...
+   slider min max step [value]; radio [value]; list rows item...; dropdown item...;
+   text field [maxlen [chars]] (0: no limit, the theme's width)
    (items are offsets into strings) */
 
 enum { SJ_STYLE_NONE, SJ_STYLE_PRIMARY, SJ_STYLE_DANGER, SJ_STYLE_FLAT,
@@ -160,6 +161,7 @@ enum { SJ_A_DEFAULT, SJ_A_START, SJ_A_CENTER, SJ_A_END, SJ_A_STRETCH, SJ_A_BETWE
 #define SJ_F_SCROLL_X 0x0800u  /* scroll: horizontal          */
 #define SJ_F_SCROLL_Y 0x1000u  /* scroll: vertical            */
 #define SJ_F_ROW      0x2000u  /* radio group: side by side   */
+#define SJ_F_PASSWORD 0x4000u  /* text field: shows discs     */
 
 #define SJ_AUTO (-1)
 #define SJ_FILL (-2)

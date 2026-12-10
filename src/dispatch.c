@@ -124,10 +124,13 @@ static void sj__w_measure(sj_ctx *c, unsigned i, int *w, int *h)
         *w = sj__px(c, c->theme->slider_w);
         *h = SJ__MAX(lh + 2 * py, sj__px(c, c->theme->thumb));
         break;
+#ifndef SJ_NO_TEXTFIELD
     case SJ_K_TEXTFIELD:                     /* independent of the text, so typing never relayouts */
-        *w = c->theme->field_chars * sj__text_width(c, fp, "n", 1) + 2 * px;
+        *w = (sj__field_arg(c, i, 1) ? sj__field_arg(c, i, 1) : c->theme->field_chars) *
+             sj__text_width(c, fp, "n", 1) + 2 * px;
         *h = lh + 2 * py;
         break;
+#endif
     default:
         *w = *h = 0;
         break;
@@ -296,7 +299,7 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
         sj__dl_rrect(c, r, rad, (vs & SJ__VS_DISABLED) ? th->disabled_bg : s->bg);
         sj__dl_border(c, r, rad, sj__pxb(c, s->border_w), c->focus == i ? s->accent : s->border);
         if (c->ed.node == i) sj__edit_draw(c, i, inner, fg);
-        else if (n) sj__draw_line(c, inner, fp, inner.x, fg, v, n);
+        else if (n) sj__field_draw_text(c, i, inner, fp, inner.x, fg, v, n);
         if (!n && c->desc[i].text != SJ__NONE)
             sj__draw_line(c, inner, fp, inner.x, th->placeholder, c->strings + c->desc[i].text,
                           (int)strlen(c->strings + c->desc[i].text));

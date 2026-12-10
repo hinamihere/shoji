@@ -38,6 +38,9 @@ expect_error 'window { radios R { radio "a" checked radio "b" checked } }' '1:59
 expect_error 'window { scroll { label "a" label "b" } }' '1:29: error: a scroll holds one widget'
 expect_error 'window { scroll { } }'                  '1:21: error: a scroll needs a widget inside'
 expect_error 'window { tabs T { label "a" } }'        '1:19: error: tabs { } holds only tab'
+expect_error 'window { textfield T maxlen 0 }'         '1:29: error: maxlen must be 1..65534'
+expect_error 'window { textfield T chars 5 chars 6 }'  "1:30: error: 'chars' given twice"
+expect_error 'window { label "a" password }'          "1:20: error: 'password' must come before the widgets"
 expect_error 'dialog D { }'                           "1:1: error: dialogs come after the window"
 expect_error 'window { } dialog { }'                  "1:19: error: expected an ID, got '{'"
 expect_error 'window { } modal M { }'                 "1:12: error: a modal is written 'dialog"
@@ -77,6 +80,7 @@ window "All \u{2014} \"features\"" {
     column { label LBL "\t\\" }
     slider S_1 min -10 max 10 step 2 value 4 width 100
     textfield T_1 placeholder "type"
+    textfield T_2 password maxlen 8 chars 12
     checkbox C_1 "c" checked
     spacer grow 3
     separator
