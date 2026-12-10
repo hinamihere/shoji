@@ -52,6 +52,13 @@ bench: tests/bench.c shoji.h backends/shoji_tt.h $(O)/settings.sj.h $(O)/gallery
 	$(CC) $(WARN) -O2 -I. -I$(O) -o $(O)/bench tests/bench.c -lm
 	$(O)/bench $(BENCH_FONT)
 
+# Linux: input to pixels through an X server, on a virtual one (Xvfb)
+bench-x11: tests/bench_x11.c shoji.h backends/shoji_x11.h $(O)/settings.sj.h
+	@mkdir -p $(O)
+	$(CC) $(WARN) -O2 -I. -Ibackends -I$(O) -o $(O)/bench_x11 tests/bench_x11.c $(GUILIBS) -lXtst
+	tests/xvfb.sh $(O)/bench_x11
+	SJ_X11_NO_SHM=1 tests/xvfb.sh $(O)/bench_x11
+
 # FUZZ_RUNS mutated inputs under the sanitizers
 FUZZ_RUNS = 20000
 fuzz: shoji.h tools/sj2c.c tests/fuzz.c
@@ -100,4 +107,4 @@ size: shoji.h
 clean:
 	rm -rf build
 
-.PHONY: all check idle fuzz bench sanitize golden-update dist-check size clean examples
+.PHONY: all check idle fuzz bench bench-x11 sanitize golden-update dist-check size clean examples
