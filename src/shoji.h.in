@@ -171,6 +171,8 @@ typedef struct sj_plat_window {
 } sj_plat_window;
 
 enum { SJ_BUTTON_LEFT = 1, SJ_BUTTON_MIDDLE, SJ_BUTTON_RIGHT };
+enum { SJ_CLIP_CLIPBOARD, SJ_CLIP_PRIMARY };
+enum { SJ_CURSOR_ARROW, SJ_CURSOR_TEXT };
 enum { SJ_MOD_SHORTCUT = 16,   /* Ctrl on X11, Cmd on macOS    */
        SJ_MOD_WORD     = 32 }; /* Ctrl on X11, Option on macOS */
 
@@ -184,6 +186,11 @@ SJ_API void     sj_plat_wait        (sj_ctx *ui, int32_t timeout_ms);
 SJ_API void     sj_plat_wake        (sj_ctx *ui);
 SJ_API uint32_t sj_plat_time_ms     (sj_ctx *ui);
 SJ_API void     sj_plat_present     (sj_ctx *ui, const sj_rect *rects, int n);
+SJ_API void     sj_plat_set_cursor  (sj_ctx *ui, int cursor);
+SJ_API void     sj_plat_clip_set    (sj_ctx *ui, int which, const char *utf8, int len); /* copies */
+SJ_API void     sj_plat_clip_request(sj_ctx *ui, int which); /* answer later: sj_push_paste */
+SJ_API void     sj_plat_ime         (sj_ctx *ui, int on, sj_rect caret); /* off discards
+                                                                           any composition */
 #endif
 
 /* Called by the backend. Positions are physical px; each call is handled at once. */
@@ -196,6 +203,8 @@ SJ_API void    sj_push_mouse_button(sj_ctx *ui, int16_t x, int16_t y, int button
 SJ_API void    sj_push_mouse_leave (sj_ctx *ui);
 SJ_API void    sj_push_key         (sj_ctx *ui, int key, int mods,
                                     int state); /* 0 up, 1 down, 2 repeat */
+SJ_API void    sj_push_text        (sj_ctx *ui, const char *utf8, int len); /* typed */
+SJ_API void    sj_push_paste       (sj_ctx *ui, const char *utf8, int len);
 SJ_API void    sj_push_focus       (sj_ctx *ui, int focused);
 SJ_API void    sj_push_close       (sj_ctx *ui);
 SJ_API void    sj_push_wake        (sj_ctx *ui);
@@ -211,6 +220,8 @@ typedef struct sj_target {
     void     (*wait)(void *user, int32_t timeout_ms);   /* sleep, push input */
     void     (*wake)(void *user);                       /* thread-safe */
     uint32_t (*time_ms)(void *user);
+    void     (*clip_set)(void *user, int which, const char *utf8, int len);
+    void     (*clip_request)(void *user, int which);
     void      *user;
 } sj_target;
 
@@ -231,5 +242,6 @@ SJ_API void sj_set_target(sj_ctx *ui, const sj_target *target);
 #include "layout.c"
 #include "render.c"
 #include "widgets.c"
+#include "edit.c"
 #include "parse.c"
 #endif

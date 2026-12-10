@@ -396,15 +396,15 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
         break;
     }
     case SJ_K_TEXTFIELD: {
-        int rad = sj__px(c, s->radius), px = sj__px(c, s->pad_x), n;
+        int rad = sj__px(c, s->radius), n;
         const char *v = sj__field_text(c, i, &n);
-        sj_rect inner = sj__inflate(r, -px);
-        inner.y = r.y;
-        inner.h = r.h;
+        sj_rect inner = sj__field_inner(c, i);
+        uint32_t fg = (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->fg;
         sj__dl_rrect(c, r, rad, (vs & SJ__VS_DISABLED) ? th->disabled_bg : s->bg);
         sj__dl_border(c, r, rad, sj__pxb(c, s->border_w), c->focus == i ? s->accent : s->border);
-        if (n) sj__draw_line(c, inner, inner.x, (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->fg, v, n);
-        else if (c->desc[i].text != SJ__NONE)
+        if (c->ed.node == i) sj__edit_draw(c, i, inner, fg);
+        else if (n) sj__draw_line(c, inner, inner.x, fg, v, n);
+        if (!n && c->desc[i].text != SJ__NONE)
             sj__draw_line(c, inner, inner.x, th->placeholder, c->strings + c->desc[i].text,
                           (int)strlen(c->strings + c->desc[i].text));
         if (vs & SJ__VS_RING) sj__draw_ring(c, r, rad);
@@ -417,6 +417,7 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
 
 static void sj__w_sync(sj_ctx *c, unsigned i)
 {
+    if (c->desc[i].kind == SJ_K_TEXTFIELD) sj__edit_touched(c, i);
     if (sj__traits(c->desc[i].kind) & SJ__T_TEXT) sj__mark_layout(c, i);
     else sj__mark(c, i, SJ__D_PAINT);
 }
@@ -425,6 +426,7 @@ static void sj__w_press(sj_ctx *c, unsigned i)
 {
     sj__ext_value *e;
     int x;
+    if (c->desc[i].kind == SJ_K_TEXTFIELD) sj__edit_press(c, i, c->mods & SJ_MOD_SHIFT);
     if (c->desc[i].kind != SJ_K_SLIDER) return;
     e = (sj__ext_value *)(void *)(c->ext + (size_t)c->nodes[i].ext * 4);
     e->press = *sj__value_ptr(c, i);
@@ -441,6 +443,7 @@ static void sj__w_press(sj_ctx *c, unsigned i)
 static void sj__w_drag(sj_ctx *c, unsigned i)
 {
     if (c->desc[i].kind == SJ_K_SLIDER) sj__slider_set(c, i, sj__slider_value_at(c, i, c->mx));
+    else if (c->desc[i].kind == SJ_K_TEXTFIELD) sj__edit_drag(c, i);
 }
 
 static void sj__w_release(sj_ctx *c, unsigned i, int inside)
@@ -482,7 +485,6 @@ static int sj__space_press(sj_ctx *c, unsigned i, int key, int repeat)
 /* Returns 1 when the key was consumed. */
 static int sj__w_key(sj_ctx *c, unsigned i, int key, int mods, int repeat)
 {
-    (void)mods;
     switch (c->desc[i].kind) {
     case SJ_K_BUTTON:
         if (key == SJ_KEY_ENTER) {
@@ -497,7 +499,7 @@ static int sj__w_key(sj_ctx *c, unsigned i, int key, int mods, int repeat)
     case SJ_K_TEXTFIELD: {
         unsigned j = 0;
         int n;
-        if (key != SJ_KEY_ENTER) return 0;
+        if (key != SJ_KEY_ENTER) return sj__edit_key(c, i, key, mods);
         while (j < c->n) {                       /* a default button takes the Enter */
             if (c->nodes[j].state & SJ__S_HIDDEN) { j = c->desc[j].end; continue; }
             if (c->desc[j].kind == SJ_K_BUTTON && (c->desc[j].flags & SJ_F_DEFAULT) && !sj__disabled(c, j))

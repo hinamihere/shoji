@@ -171,6 +171,8 @@ typedef struct sj_plat_window {
 } sj_plat_window;
 
 enum { SJ_BUTTON_LEFT = 1, SJ_BUTTON_MIDDLE, SJ_BUTTON_RIGHT };
+enum { SJ_CLIP_CLIPBOARD, SJ_CLIP_PRIMARY };
+enum { SJ_CURSOR_ARROW, SJ_CURSOR_TEXT };
 enum { SJ_MOD_SHORTCUT = 16,   /* Ctrl on X11, Cmd on macOS    */
        SJ_MOD_WORD     = 32 }; /* Ctrl on X11, Option on macOS */
 
@@ -184,6 +186,11 @@ SJ_API void     sj_plat_wait        (sj_ctx *ui, int32_t timeout_ms);
 SJ_API void     sj_plat_wake        (sj_ctx *ui);
 SJ_API uint32_t sj_plat_time_ms     (sj_ctx *ui);
 SJ_API void     sj_plat_present     (sj_ctx *ui, const sj_rect *rects, int n);
+SJ_API void     sj_plat_set_cursor  (sj_ctx *ui, int cursor);
+SJ_API void     sj_plat_clip_set    (sj_ctx *ui, int which, const char *utf8, int len); /* copies */
+SJ_API void     sj_plat_clip_request(sj_ctx *ui, int which); /* answer later: sj_push_paste */
+SJ_API void     sj_plat_ime         (sj_ctx *ui, int on, sj_rect caret); /* off discards
+                                                                           any composition */
 #endif
 
 /* Called by the backend. Positions are physical px; each call is handled at once. */
@@ -196,6 +203,8 @@ SJ_API void    sj_push_mouse_button(sj_ctx *ui, int16_t x, int16_t y, int button
 SJ_API void    sj_push_mouse_leave (sj_ctx *ui);
 SJ_API void    sj_push_key         (sj_ctx *ui, int key, int mods,
                                     int state); /* 0 up, 1 down, 2 repeat */
+SJ_API void    sj_push_text        (sj_ctx *ui, const char *utf8, int len); /* typed */
+SJ_API void    sj_push_paste       (sj_ctx *ui, const char *utf8, int len);
 SJ_API void    sj_push_focus       (sj_ctx *ui, int focused);
 SJ_API void    sj_push_close       (sj_ctx *ui);
 SJ_API void    sj_push_wake        (sj_ctx *ui);
@@ -211,6 +220,8 @@ typedef struct sj_target {
     void     (*wait)(void *user, int32_t timeout_ms);   /* sleep, push input */
     void     (*wake)(void *user);                       /* thread-safe */
     uint32_t (*time_ms)(void *user);
+    void     (*clip_set)(void *user, int which, const char *utf8, int len);
+    void     (*clip_request)(void *user, int which);
     void      *user;
 } sj_target;
 
@@ -275,6 +286,13 @@ SJ_API void sj_set_target(sj_ctx *ui, const sj_target *target);
 #ifndef SJ_DCLICK_MS
 #define SJ_DCLICK_MS 500
 #endif
+#ifndef SJ_UNDO_BYTES
+#define SJ_UNDO_BYTES 256             /* 0 compiles undo out */
+#endif
+#ifndef SJ_BLINK_MS
+#define SJ_BLINK_MS 530               /* 0: a solid caret, no timer */
+#endif
+#define SJ__BLINK_FOR_MS 10000        /* then the caret stays solid and the timer stops */
 #ifndef SJ_TEXT_DEFAULT_CAP
 #define SJ_TEXT_DEFAULT_CAP 64
 #endif
@@ -424,6 +442,29 @@ enum { SJ__MODE_NONE, SJ__MODE_WINDOW, SJ__MODE_OFFSCREEN };
 
 /* Memory: [ctx | persistent tables | layout region, grows up to lo ... hi,
    scratch grows down]. Node indexes are uint16_t, SJ__NONE = no node. */
+#define SJ__UNDO_RECS 16
+
+/* Replaced [pos, pos+del) with ins bytes; data = deleted then inserted bytes at off. */
+typedef struct sj__undo_rec { uint16_t pos, del, ins, off; } sj__undo_rec;
+
+/* The focused text field's state; only one field edits at a time. Offsets are
+   bytes on code point boundaries, anchor..cursor is the selection. */
+typedef struct sj__edit {
+    uint16_t node, cursor, anchor;
+    int16_t  scroll;                  /* px the text is shifted left */
+    uint8_t  caret_on, typing;        /* typing: the last undo record may grow */
+    uint8_t  primary, ime_on;         /* primary: selection changed, offer it */
+    uint16_t paste_node;
+    uint32_t blink_next, blink_stop;  /* ms; blink_next 0 = no timer */
+    sj_rect  ime_rect;
+#if SJ_UNDO_BYTES
+    uint8_t      nrec, cur;           /* records below cur are undoable */
+    uint16_t     used;
+    sj__undo_rec rec[SJ__UNDO_RECS];
+    char         bytes[SJ_UNDO_BYTES];
+#endif
+} sj__edit;
+
 struct sj_ctx {
     unsigned char *base, *end, *layout_base, *lo, *hi;
     size_t peak;
@@ -463,6 +504,8 @@ struct sj_ctx {
     uint32_t click_time;
     int      clicks;
     int      mods;
+    sj__edit ed;
+    uint8_t  win_active, cursor;
 
     uint8_t    mode, open, quit;
     uint8_t    close_pending;         /* 1 queued, 2 polled */
@@ -501,6 +544,16 @@ static int      sj__disabled(const sj_ctx *c, unsigned i);
 static void     sj__set_hot(sj_ctx *c, uint16_t n);
 static void     sj__set_focus(sj_ctx *c, uint16_t n, int visible);
 static uint32_t sj__now(sj_ctx *c);
+static void     sj__edit_focus(sj_ctx *c, uint16_t from, uint16_t to, int keyboard);
+static int      sj__edit_key(sj_ctx *c, unsigned i, int key, int mods);
+static void     sj__edit_press(sj_ctx *c, unsigned i, int extend);
+static void     sj__edit_drag(sj_ctx *c, unsigned i);
+static void     sj__edit_middle(sj_ctx *c, unsigned i);
+static void     sj__edit_wake(sj_ctx *c);
+static sj_rect  sj__field_inner(sj_ctx *c, unsigned i);
+static void     sj__edit_draw(sj_ctx *c, unsigned i, sj_rect inner, uint32_t fg);
+static void     sj__edit_touched(sj_ctx *c, unsigned i);
+static int32_t  sj__edit_frame(sj_ctx *c);
 static sj_rect  sj__node_rect(const sj_ctx *c, unsigned i);
 static sj_rect  sj__intersect(sj_rect a, sj_rect b);
 static sj_rect  sj__inflate(sj_rect r, int d);
@@ -1065,6 +1118,8 @@ sj_ctx *sj_init(void *mem, size_t size)
     c->hi = end;
     sj__note_peak(c);
     c->hot = c->active = c->focus = SJ__NONE;
+    c->ed.node = c->ed.paste_node = SJ__NONE;
+    c->win_active = 1;
     c->scale = 256;
     c->theme = sj__theme_default();
     return c;
@@ -1396,6 +1451,7 @@ int sj_load_static(sj_ctx *c, const sj_layout_static *L)
     /* the old tree goes away here */
     c->n = 0;
     c->lo = c->layout_base;
+    sj__edit_focus(c, c->focus, SJ__NONE, 0);
     c->hot = c->active = c->focus = SJ__NONE;
     c->key_press = 0;
     c->nodes = (sj__node *)sj__alloc_layout(c, n * sizeof(sj__node));
@@ -1489,13 +1545,14 @@ static void sj__dyn_compact(sj_ctx *c)
     c->lo = o;
 }
 
-static void sj__store_text(sj_ctx *c, unsigned i, const char *s, size_t len)
+/* Room for at least want bytes, so an unbound text field can be edited. */
+static void sj__store_text(sj_ctx *c, unsigned i, const char *s, size_t len, size_t want)
 {
     sj__node *N = &c->nodes[i];
     sj__dyn *d = N->dyn ? sj__dyn_at(c, N->dyn) : NULL;
     if (len > 0xFFF0u) len = 0xFFF0u;
-    if (!d || d->cap < len) {
-        size_t cap = (len + 7) & ~(size_t)7;
+    if (!d || d->cap < len || d->cap < want) {
+        size_t cap = (SJ__MAX(len, want) + 7) & ~(size_t)7;
         if (cap < 16) cap = 16;
         d = (sj__dyn *)sj__alloc_layout(c, sizeof *d + cap);
         if (!d) {
@@ -1533,7 +1590,7 @@ void sj_set_text(sj_ctx *c, int id, const char *text)
         memmove(buf, text, len);
         buf[len] = 0;
     } else {
-        sj__store_text(c, i, text, len);
+        sj__store_text(c, i, text, len, 0);
     }
     sj__mark_layout(c, i);
 #ifndef SJ_NO_BACKEND
@@ -1549,6 +1606,7 @@ static void sj__drop_state_in(sj_ctx *c, unsigned root)
 {
     if (c->focus != SJ__NONE && sj__inside(c, c->focus, root)) {
         sj__mark(c, c->focus, SJ__D_PAINT);
+        sj__edit_focus(c, c->focus, SJ__NONE, 0);
         c->focus = SJ__NONE;
     }
     if (c->active != SJ__NONE && sj__inside(c, c->active, root)) {
@@ -1686,6 +1744,7 @@ static void sj__set_focus(sj_ctx *c, uint16_t n, int visible)
     sj__cancel_key_press(c);
     if (c->focus != SJ__NONE) sj__mark(c, c->focus, SJ__D_PAINT);
     if (n != SJ__NONE) sj__mark(c, n, SJ__D_PAINT);
+    sj__edit_focus(c, c->focus, n, visible);
     c->focus = n;
     c->focus_visible = (uint8_t)!!visible;
 }
@@ -1785,6 +1844,13 @@ void sj_push_mouse_button(sj_ctx *c, int16_t x, int16_t y, int button, int down,
     c->mods = mods;
     sj_push_mouse_move(c, x, y);
     sj__flush_move(c);
+    if (button == SJ_BUTTON_MIDDLE && down && c->n && c->active == SJ__NONE) {
+        h = sj__hit(c, x, y);
+        if (h != SJ__NONE && c->desc[h].kind == SJ_K_TEXTFIELD && !sj__disabled(c, h)) {
+            sj__set_focus(c, h, 0);
+            sj__edit_middle(c, h);
+        }
+    }
     if (button != SJ_BUTTON_LEFT || !c->n) return;
     h = c->hot != SJ__NONE ? c->hot : sj__hit(c, x, y);
     if (down) {
@@ -1853,7 +1919,13 @@ void sj_push_key(sj_ctx *c, int key, int mods, int state)
 
 void sj_push_focus(sj_ctx *c, int focused)
 {
-    if (!c || focused) return;
+    if (!c) return;
+    c->win_active = (uint8_t)!!focused;
+    if (c->ed.node != SJ__NONE) {             /* the caret shows only in the active window */
+        sj__mark(c, c->ed.node, SJ__D_PAINT);
+        if (focused) sj__edit_wake(c);
+    }
+    if (focused) return;
     if (c->active != SJ__NONE) {             /* window lost the focus mid-press */
         uint16_t a = c->active;
         int keyed = c->key_press;
@@ -1959,6 +2031,7 @@ static int sj__open_window(sj_ctx *c)
 int32_t sj_frame(sj_ctx *c)
 {
     unsigned long arranged;
+    int32_t t;
     if (!c) return -1;
     sj__flush_move(c);
     if (!c->n) return -1;
@@ -1981,6 +2054,7 @@ int32_t sj_frame(sj_ctx *c)
         c->move_pending = 1;                 /* things moved under a still pointer */
         sj__flush_move(c);
     }
+    t = sj__edit_frame(c);
     if (c->nodes[0].dirty) sj__collect_pass(c);
     if (c->n_damage) {
         sj__render(c);
@@ -1999,7 +2073,7 @@ int32_t sj_frame(sj_ctx *c)
         c->n_damage = 0;
     }
     c->stats.frames++;
-    return -1;
+    return t;
 }
 
 int sj_wait(sj_ctx *c)
@@ -2953,15 +3027,15 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
         break;
     }
     case SJ_K_TEXTFIELD: {
-        int rad = sj__px(c, s->radius), px = sj__px(c, s->pad_x), n;
+        int rad = sj__px(c, s->radius), n;
         const char *v = sj__field_text(c, i, &n);
-        sj_rect inner = sj__inflate(r, -px);
-        inner.y = r.y;
-        inner.h = r.h;
+        sj_rect inner = sj__field_inner(c, i);
+        uint32_t fg = (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->fg;
         sj__dl_rrect(c, r, rad, (vs & SJ__VS_DISABLED) ? th->disabled_bg : s->bg);
         sj__dl_border(c, r, rad, sj__pxb(c, s->border_w), c->focus == i ? s->accent : s->border);
-        if (n) sj__draw_line(c, inner, inner.x, (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->fg, v, n);
-        else if (c->desc[i].text != SJ__NONE)
+        if (c->ed.node == i) sj__edit_draw(c, i, inner, fg);
+        else if (n) sj__draw_line(c, inner, inner.x, fg, v, n);
+        if (!n && c->desc[i].text != SJ__NONE)
             sj__draw_line(c, inner, inner.x, th->placeholder, c->strings + c->desc[i].text,
                           (int)strlen(c->strings + c->desc[i].text));
         if (vs & SJ__VS_RING) sj__draw_ring(c, r, rad);
@@ -2974,6 +3048,7 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
 
 static void sj__w_sync(sj_ctx *c, unsigned i)
 {
+    if (c->desc[i].kind == SJ_K_TEXTFIELD) sj__edit_touched(c, i);
     if (sj__traits(c->desc[i].kind) & SJ__T_TEXT) sj__mark_layout(c, i);
     else sj__mark(c, i, SJ__D_PAINT);
 }
@@ -2982,6 +3057,7 @@ static void sj__w_press(sj_ctx *c, unsigned i)
 {
     sj__ext_value *e;
     int x;
+    if (c->desc[i].kind == SJ_K_TEXTFIELD) sj__edit_press(c, i, c->mods & SJ_MOD_SHIFT);
     if (c->desc[i].kind != SJ_K_SLIDER) return;
     e = (sj__ext_value *)(void *)(c->ext + (size_t)c->nodes[i].ext * 4);
     e->press = *sj__value_ptr(c, i);
@@ -2998,6 +3074,7 @@ static void sj__w_press(sj_ctx *c, unsigned i)
 static void sj__w_drag(sj_ctx *c, unsigned i)
 {
     if (c->desc[i].kind == SJ_K_SLIDER) sj__slider_set(c, i, sj__slider_value_at(c, i, c->mx));
+    else if (c->desc[i].kind == SJ_K_TEXTFIELD) sj__edit_drag(c, i);
 }
 
 static void sj__w_release(sj_ctx *c, unsigned i, int inside)
@@ -3039,7 +3116,6 @@ static int sj__space_press(sj_ctx *c, unsigned i, int key, int repeat)
 /* Returns 1 when the key was consumed. */
 static int sj__w_key(sj_ctx *c, unsigned i, int key, int mods, int repeat)
 {
-    (void)mods;
     switch (c->desc[i].kind) {
     case SJ_K_BUTTON:
         if (key == SJ_KEY_ENTER) {
@@ -3054,7 +3130,7 @@ static int sj__w_key(sj_ctx *c, unsigned i, int key, int mods, int repeat)
     case SJ_K_TEXTFIELD: {
         unsigned j = 0;
         int n;
-        if (key != SJ_KEY_ENTER) return 0;
+        if (key != SJ_KEY_ENTER) return sj__edit_key(c, i, key, mods);
         while (j < c->n) {                       /* a default button takes the Enter */
             if (c->nodes[j].state & SJ__S_HIDDEN) { j = c->desc[j].end; continue; }
             if (c->desc[j].kind == SJ_K_BUTTON && (c->desc[j].flags & SJ_F_DEFAULT) && !sj__disabled(c, j))
@@ -3076,6 +3152,554 @@ static void sj__w_key_up(sj_ctx *c, unsigned i)
 {
     sj__w_release(c, i, 1);
     if (c->desc[i].kind == SJ_K_BUTTON) c->clicks = 1;
+}
+/* ---- src/edit.c ---- */
+/* Single-line text editing for the focused text field: caret, selection,
+   undo, clipboard, caret blink. Offsets are bytes on code point boundaries. */
+
+enum { SJ__R_TYPE = 1, SJ__R_EDIT, SJ__R_RAW };   /* RAW: undo and redo, not recorded */
+
+typedef struct sj__ebuf { char *s; int len, cap; sj__dyn *d; } sj__ebuf;
+
+static char sj__no_text[1];
+
+/* The field's text as a buffer of at most cap bytes. With reserve, an unbound
+   field gets arena storage; without, a field with no text gets an empty one. */
+static int sj__ebuf_get(sj_ctx *c, unsigned i, sj__ebuf *b, int reserve)
+{
+    const sj__node *N = &c->nodes[i];
+    b->d = NULL;
+    if (N->bind && c->binds[N->bind - 1].kind == SJ__B_TEXT) {
+        const sj__binding *k = &c->binds[N->bind - 1];
+        b->s = (char *)k->ptr;
+        b->cap = k->size - 1 > 0xFFFE ? 0xFFFE : (int)(k->size - 1);
+        b->len = 0;
+        while (b->len < b->cap && b->s[b->len]) b->len++;
+        b->s[b->len] = 0;
+        return 1;
+    }
+    if (reserve && (!N->dyn || sj__dyn_at(c, N->dyn)->cap < SJ_TEXT_DEFAULT_CAP)) {
+        char tmp[SJ_TEXT_DEFAULT_CAP];
+        size_t n = 0;
+        if (N->dyn) {
+            n = sj__dyn_at(c, N->dyn)->len;
+            memcpy(tmp, sj__dyn_at(c, N->dyn) + 1, n);
+        }
+        sj__store_text(c, i, tmp, n, SJ_TEXT_DEFAULT_CAP);
+    }
+    if (!N->dyn) {
+        b->s = sj__no_text;
+        b->len = b->cap = 0;
+        return !reserve;
+    }
+    b->d = sj__dyn_at(c, N->dyn);
+    b->s = (char *)(b->d + 1);
+    b->len = b->d->len;
+    b->cap = b->d->cap > 0xFFFE ? 0xFFFE : b->d->cap;
+    return 1;
+}
+
+static int sj__u8_prev(const char *s, int i)
+{
+    int k = 0;
+    if (i <= 0) return 0;
+    while (--i > 0 && k++ < 3 && ((unsigned char)s[i] & 0xC0) == 0x80) {}
+    return i;
+}
+
+static int sj__u8_next(const char *s, int len, int i)
+{
+    if (i < len) sj__utf8_next(s, len, &i);
+    return i;
+}
+
+static int sj__u8_fix(const char *s, int len, int i)
+{
+    if (i > len) i = len;
+    while (i > 0 && i < len && ((unsigned char)s[i] & 0xC0) == 0x80) i--;
+    return i;
+}
+
+/* The field's text, with the caret and anchor clamped to it (the app may
+   have changed the buffer). */
+static void sj__edit_load(sj_ctx *c, sj__ebuf *b)
+{
+    sj__edit *e = &c->ed;
+    sj__ebuf_get(c, e->node, b, 0);
+    e->cursor = (uint16_t)sj__u8_fix(b->s, b->len, e->cursor);
+    e->anchor = (uint16_t)sj__u8_fix(b->s, b->len, e->anchor);
+}
+
+/* 0 space, 1 ASCII punctuation, 2 word: letters, digits, '_', all non-ASCII */
+static int sj__wclass(const char *s, int len, int i)
+{
+    int cp = sj__utf8_next(s, len, &i);
+    if (cp == ' ' || cp == 0xA0 || cp == 0x3000) return 0;
+    if (cp < 0x80 && !((cp | 32) >= 'a' && (cp | 32) <= 'z') && !(cp >= '0' && cp <= '9') && cp != '_')
+        return 1;
+    return 2;
+}
+
+static int sj__word_right(const char *s, int len, int i)
+{
+    int k;
+    while (i < len && sj__wclass(s, len, i) == 0) i = sj__u8_next(s, len, i);
+    if (i >= len) return len;
+    k = sj__wclass(s, len, i);
+    while (i < len && sj__wclass(s, len, i) == k) i = sj__u8_next(s, len, i);
+    return i;
+}
+
+static int sj__word_left(const char *s, int len, int i)
+{
+    int k;
+    while (i > 0 && sj__wclass(s, len, sj__u8_prev(s, i)) == 0) i = sj__u8_prev(s, i);
+    if (i <= 0) return 0;
+    k = sj__wclass(s, len, sj__u8_prev(s, i));
+    while (i > 0 && sj__wclass(s, len, sj__u8_prev(s, i)) == k) i = sj__u8_prev(s, i);
+    return i;
+}
+
+/* Valid UTF-8 without control characters, whole code points up to room
+   bytes; returns the length. dst NULL only measures. */
+static int sj__clean(const char *src, int n, char *dst, int room)
+{
+    int i = 0, o = 0;
+    while (i < n) {
+        int at = i, cp = sj__utf8_next(src, n, &i), w = i - at;
+        if ((cp == 0xFFFD && w == 1) || cp < 0x20 || (cp >= 0x7F && cp < 0xA0)) continue;
+        if (o + w > room) break;
+        if (dst) memcpy(dst + o, src + at, (size_t)w);
+        o += w;
+    }
+    return o;
+}
+
+static sj_rect sj__field_inner(sj_ctx *c, unsigned i)
+{
+    sj_rect r = sj__node_rect(c, i);
+    int px = sj__px(c, sj__style_of(c, i)->pad_x);
+    r.x = sj__c16(r.x + px);
+    r.w = sj__c16(SJ__MAX(0, r.w - 2 * px));
+    return r;
+}
+
+static sj_rect sj__edit_caret(sj_ctx *c, const sj__ebuf *b)
+{
+    sj_rect r = sj__node_rect(c, c->ed.node), k;
+    int lh = sj__line_height(c);
+    k.x = sj__c16(sj__field_inner(c, c->ed.node).x + sj__text_width(c, b->s, c->ed.cursor) - c->ed.scroll);
+    k.y = sj__c16(r.y + (r.h - lh) / 2);
+    k.w = sj__c16(sj__zoom(c));
+    k.h = sj__c16(lh);
+    return k;
+}
+
+/* Keeps the caret inside the field with a margin, and no empty space at the right. */
+static void sj__edit_rescroll(sj_ctx *c, const sj__ebuf *b)
+{
+    sj__edit *e = &c->ed;
+    int W = sj__field_inner(c, e->node).w, cw = sj__zoom(c), s = e->scroll;
+    int cx = sj__text_width(c, b->s, e->cursor), tw = sj__text_width(c, b->s, b->len);
+    int m = SJ__MIN(W / 4, 2 * sj__text_width(c, "n", 1));
+    if (cx - s < 0) s = SJ__MAX(0, cx - m);
+    if (cx - s > W - cw) s = cx - W + cw + m;
+    s = SJ__MAX(0, SJ__MIN(s, tw - W + cw));
+    if (s != e->scroll) {
+        e->scroll = (int16_t)s;
+        sj__mark(c, e->node, SJ__D_PAINT);
+    }
+}
+
+static uint32_t sj__deadline(uint32_t t) { return t ? t : 1; }   /* 0 means no timer */
+
+/* The caret shows and blinks again: after any input in the field. */
+static void sj__edit_wake(sj_ctx *c)
+{
+    if (!c->ed.caret_on) sj__mark(c, c->ed.node, SJ__D_PAINT);
+    c->ed.caret_on = 1;
+#if SJ_BLINK_MS
+    {
+        uint32_t now = sj__now(c);
+        c->ed.blink_next = sj__deadline(now + SJ_BLINK_MS);
+        c->ed.blink_stop = now + SJ__BLINK_FOR_MS;
+    }
+#endif
+}
+
+static void sj__clip_set(sj_ctx *c, int which, const char *s, int n)
+{
+#ifndef SJ_NO_BACKEND
+    if (c->mode == SJ__MODE_WINDOW) { if (c->open) sj_plat_clip_set(c, which, s, n); return; }
+#endif
+    if (c->target.clip_set) c->target.clip_set(c->target.user, which, s, n);
+}
+
+static void sj__clip_request(sj_ctx *c, int which)
+{
+    c->ed.paste_node = c->ed.node;
+#ifndef SJ_NO_BACKEND
+    if (c->mode == SJ__MODE_WINDOW) { if (c->open) sj_plat_clip_request(c, which); return; }
+#endif
+    if (c->target.clip_request) c->target.clip_request(c->target.user, which);
+}
+
+static void sj__ime(sj_ctx *c, int on, sj_rect r)
+{
+    c->ed.ime_on = (uint8_t)on;
+    c->ed.ime_rect = r;
+#ifndef SJ_NO_BACKEND
+    if (c->mode == SJ__MODE_WINDOW && c->open) sj_plat_ime(c, on, r);
+#endif
+}
+
+/* ---- undo ----------------------------------------------------------------- */
+
+static void sj__undo_clear(sj__edit *e)
+{
+#if SJ_UNDO_BYTES
+    e->nrec = e->cur = 0;
+    e->used = 0;
+#endif
+    e->typing = 0;
+}
+
+#if SJ_UNDO_BYTES
+/* Records replacing [pos, pos+del) of s with ins bytes, dropping the oldest
+   records to make room. Returns where the inserted bytes go, NULL if the
+   edit is bigger than the whole history. */
+static char *sj__undo_push(sj__edit *e, int pos, const char *s, int del, int ins)
+{
+    int need = del + ins, k;
+    sj__undo_rec *r;
+    e->nrec = e->cur;                                  /* a new edit ends the redo */
+    e->used = (uint16_t)(e->nrec ? e->rec[e->nrec - 1].off + e->rec[e->nrec - 1].del + e->rec[e->nrec - 1].ins : 0);
+    if (need > SJ_UNDO_BYTES) { sj__undo_clear(e); return NULL; }
+    while (e->nrec && (e->nrec == SJ__UNDO_RECS || e->used + need > SJ_UNDO_BYTES)) {
+        int drop = e->rec[0].del + e->rec[0].ins;
+        memmove(e->bytes, e->bytes + drop, (size_t)(e->used - drop));
+        memmove(e->rec, e->rec + 1, (size_t)(e->nrec - 1) * sizeof *e->rec);
+        e->nrec--;
+        e->used = (uint16_t)(e->used - drop);
+        for (k = 0; k < e->nrec; k++) e->rec[k].off = (uint16_t)(e->rec[k].off - drop);
+    }
+    r = &e->rec[e->nrec++];
+    r->pos = (uint16_t)pos; r->del = (uint16_t)del; r->ins = (uint16_t)ins; r->off = e->used;
+    memcpy(e->bytes + e->used, s + pos, (size_t)del);
+    e->used = (uint16_t)(e->used + need);
+    e->cur = e->nrec;
+    return e->bytes + r->off + del;
+}
+
+/* Typing extends the last record, so undo takes back a word at a time. */
+static char *sj__undo_extend(sj__edit *e, int pos, const char *src, int n)
+{
+    sj__undo_rec *l;
+    char *p;
+    if (!e->typing || !e->nrec || e->cur != e->nrec) return NULL;
+    l = &e->rec[e->nrec - 1];
+    if (pos != l->pos + l->ins ||
+        e->used + n > SJ_UNDO_BYTES || (src[0] == ' ' && e->bytes[e->used - 1] != ' '))
+        return NULL;
+    p = e->bytes + e->used;
+    l->ins = (uint16_t)(l->ins + n);
+    e->used = (uint16_t)(e->used + n);
+    return p;
+}
+#endif
+
+/* ---- editing --------------------------------------------------------------- */
+
+/* Replaces [a, b) with the cleaned src, cut to fit. 0 if nothing changed. */
+static int sj__edit_replace(sj_ctx *c, int a, int b, const char *src, int n, int how)
+{
+    sj__edit *e = &c->ed;
+    sj__ebuf B;
+    char *rec = NULL;
+    int m;
+    if (!sj__ebuf_get(c, e->node, &B, 1)) return 0;
+    b = SJ__MIN(b, B.len);
+    a = SJ__MIN(a, b);
+    m = sj__clean(src, n, NULL, B.cap - (B.len - (b - a)));
+    if (!m && a == b) return 0;
+#if SJ_UNDO_BYTES
+    if (how != SJ__R_RAW) {
+        if (how != SJ__R_TYPE || a != b || !(rec = sj__undo_extend(e, a, src, m)))
+            rec = sj__undo_push(e, a, B.s, b - a, m);
+    }
+#endif
+    memmove(B.s + a + m, B.s + b, (size_t)(B.len - b));
+    sj__clean(src, n, B.s + a, m);
+    B.len += m - (b - a);
+    if (B.d) B.d->len = (uint16_t)B.len;
+    else B.s[B.len] = 0;
+    if (rec) memcpy(rec, B.s + a, (size_t)m);
+    e->typing = how == SJ__R_TYPE;
+    e->cursor = e->anchor = (uint16_t)(a + m);
+    sj__mark(c, e->node, SJ__D_PAINT);
+    sj__emit_from(c, e->node, SJ_CHANGE, B.len);
+    return 1;
+}
+
+static void sj__edit_move(sj_ctx *c, int to, int extend)
+{
+    sj__edit *e = &c->ed;
+    e->cursor = (uint16_t)to;
+    if (!extend) e->anchor = e->cursor;
+    if (e->anchor != e->cursor) e->primary = 1;
+    e->typing = 0;
+    sj__mark(c, e->node, SJ__D_PAINT);
+}
+
+static void sj__edit_undo(sj_ctx *c, int redo)
+{
+#if SJ_UNDO_BYTES
+    sj__edit *e = &c->ed;
+    sj__undo_rec r;
+    const char *d;
+    if (redo ? e->cur >= e->nrec : !e->cur) return;
+    r = e->rec[redo ? e->cur++ : --e->cur];
+    d = e->bytes + r.off;
+    if (redo) sj__edit_replace(c, r.pos, r.pos + r.del, d + r.del, r.ins, SJ__R_RAW);
+    else sj__edit_replace(c, r.pos, r.pos + r.ins, d, r.del, SJ__R_RAW);
+#else
+    (void)c; (void)redo;
+#endif
+}
+
+static void sj__edit_focus(sj_ctx *c, uint16_t from, uint16_t to, int keyboard)
+{
+    sj__edit *e = &c->ed;
+    sj__ebuf b;
+    if (from != SJ__NONE && from == e->node) {
+        e->node = SJ__NONE;
+        e->scroll = 0;
+        sj__undo_clear(e);
+        if (e->ime_on) sj__ime(c, 0, e->ime_rect);
+    }
+    if (to == SJ__NONE || c->desc[to].kind != SJ_K_TEXTFIELD) return;
+    e->node = to;
+    sj__ebuf_get(c, to, &b, 0);
+    e->cursor = (uint16_t)b.len;
+    e->anchor = keyboard ? 0 : e->cursor;          /* Tab selects all, a click places the caret */
+    sj__undo_clear(e);
+    sj__edit_wake(c);
+}
+
+static void sj__edit_touched(sj_ctx *c, unsigned i)
+{
+    if (c->ed.node == i) sj__undo_clear(&c->ed);
+}
+
+/* Returns 1 when the key was consumed. Plain printable keys are consumed:
+   their text arrives through sj_push_text. */
+static int sj__edit_key(sj_ctx *c, unsigned i, int key, int mods)
+{
+    sj__edit *e = &c->ed;
+    sj__ebuf b;
+    int shift = mods & SJ_MOD_SHIFT, word = mods & SJ_MOD_WORD, a, z;
+    if (e->node != i) return 0;
+    sj__edit_load(c, &b);
+    a = SJ__MIN(e->anchor, e->cursor);
+    z = SJ__MAX(e->anchor, e->cursor);
+    if ((mods & SJ_MOD_SHORTCUT) && key >= SJ_KEY_A && key <= SJ_KEY_Z) {
+        switch (key) {
+        case SJ_KEY_A:
+            e->anchor = 0;
+            sj__edit_move(c, b.len, 1);
+            break;
+        case SJ_KEY_C:
+        case SJ_KEY_X:
+            if (a == z) break;
+            sj__clip_set(c, SJ_CLIP_CLIPBOARD, b.s + a, z - a);
+            if (key == SJ_KEY_X) sj__edit_replace(c, a, z, "", 0, SJ__R_EDIT);
+            break;
+        case SJ_KEY_V: sj__clip_request(c, SJ_CLIP_CLIPBOARD); break;
+        case SJ_KEY_Z: sj__edit_undo(c, shift); break;
+        case SJ_KEY_Y: sj__edit_undo(c, 1); break;
+        default: return 0;                         /* the app's shortcut */
+        }
+        sj__edit_wake(c);
+        return 1;
+    }
+    switch (key) {
+    case SJ_KEY_LEFT:
+        sj__edit_move(c, word ? sj__word_left(b.s, b.len, e->cursor)
+                         : a != z && !shift ? a : sj__u8_prev(b.s, e->cursor), shift);
+        break;
+    case SJ_KEY_RIGHT:
+        sj__edit_move(c, word ? sj__word_right(b.s, b.len, e->cursor)
+                         : a != z && !shift ? z : sj__u8_next(b.s, b.len, e->cursor), shift);
+        break;
+    case SJ_KEY_HOME: sj__edit_move(c, 0, shift); break;
+    case SJ_KEY_END:  sj__edit_move(c, b.len, shift); break;
+    case SJ_KEY_BACKSPACE:
+        if (a == z) a = word ? sj__word_left(b.s, b.len, a) : sj__u8_prev(b.s, a);
+        sj__edit_replace(c, a, z, "", 0, SJ__R_EDIT);
+        break;
+    case SJ_KEY_DELETE:
+        if (a == z) z = word ? sj__word_right(b.s, b.len, z) : sj__u8_next(b.s, b.len, z);
+        sj__edit_replace(c, a, z, "", 0, SJ__R_EDIT);
+        break;
+    default:
+        return (key == SJ_KEY_SPACE || (key >= SJ_KEY_A && key <= SJ_KEY_9)) &&
+               !(mods & (SJ_MOD_CTRL | SJ_MOD_ALT | SJ_MOD_CMD));
+    }
+    sj__edit_wake(c);
+    return 1;
+}
+
+static int sj__edit_hit(sj_ctx *c, const sj__ebuf *b, int x)
+{
+    int pos = 0, k = 0, z = sj__zoom(c);
+    x -= sj__field_inner(c, c->ed.node).x - c->ed.scroll;
+    while (k < b->len) {
+        int at = k, adv = sj__glyph_for(sj__utf8_next(b->s, b->len, &k))->adv * z;
+        if (x < pos + adv / 2) return at;
+        pos += adv;
+    }
+    return b->len;
+}
+
+/* Click places the caret, double-click selects a word, triple-click all. */
+static void sj__edit_press(sj_ctx *c, unsigned i, int extend)
+{
+    sj__edit *e = &c->ed;
+    sj__ebuf b;
+    int p, a, z, k;
+    if (e->node != i) return;
+    sj__edit_load(c, &b);
+    p = sj__edit_hit(c, &b, c->mx);
+    if (c->clicks >= 3) {
+        e->anchor = 0;
+        sj__edit_move(c, b.len, 1);
+    } else if (c->clicks == 2 && b.len) {
+        a = z = p < b.len ? p : sj__u8_prev(b.s, p);
+        k = sj__wclass(b.s, b.len, a);
+        while (a > 0 && sj__wclass(b.s, b.len, sj__u8_prev(b.s, a)) == k) a = sj__u8_prev(b.s, a);
+        while (z < b.len && sj__wclass(b.s, b.len, z) == k) z = sj__u8_next(b.s, b.len, z);
+        e->anchor = (uint16_t)a;
+        sj__edit_move(c, z, 1);
+    } else {
+        sj__edit_move(c, p, extend);
+    }
+    sj__edit_wake(c);
+}
+
+static void sj__edit_drag(sj_ctx *c, unsigned i)
+{
+    sj__ebuf b;
+    if (c->ed.node != i || c->clicks != 1) return;
+    sj__edit_load(c, &b);
+    sj__edit_move(c, sj__edit_hit(c, &b, c->mx), 1);
+    sj__edit_wake(c);
+}
+
+/* Middle click: the X11 PRIMARY selection is pasted where it lands. */
+static void sj__edit_middle(sj_ctx *c, unsigned i)
+{
+    sj__ebuf b;
+    if (c->ed.node != i) return;
+    sj__edit_load(c, &b);
+    sj__edit_move(c, sj__edit_hit(c, &b, c->mx), 0);
+    sj__edit_wake(c);
+    sj__clip_request(c, SJ_CLIP_PRIMARY);
+}
+
+static void sj__edit_draw(sj_ctx *c, unsigned i, sj_rect in, uint32_t fg)
+{
+    sj__edit *e = &c->ed;
+    const sj__style *s = sj__style_of(c, i);
+    sj_rect r = sj__node_rect(c, i), k;
+    sj__ebuf b;
+    int x0 = in.x - e->scroll, a, z;
+    sj__edit_load(c, &b);
+    a = SJ__MIN(e->anchor, e->cursor);
+    z = SJ__MAX(e->anchor, e->cursor);
+    if (a != z) {
+        k.x = sj__c16(x0 + sj__text_width(c, b.s, a));
+        k.w = sj__c16(x0 + sj__text_width(c, b.s, z) - k.x);
+        k.h = sj__c16(sj__line_height(c));
+        k.y = sj__c16(r.y + (r.h - k.h) / 2);
+        sj__dl_rect(c, sj__intersect(k, in), sj__mix(s->bg, s->accent, 72));
+    }
+    if (b.len) sj__draw_line(c, in, x0, fg, b.s, b.len);
+    if (a == z && e->caret_on && c->win_active) sj__dl_rect(c, sj__edit_caret(c, &b), fg);
+}
+
+/* ---- per frame --------------------------------------------------------------- */
+
+/* After layout, before painting: scroll, PRIMARY, blink, IME spot, cursor shape.
+   Returns ms until the next blink, or -1. */
+static int32_t sj__edit_frame(sj_ctx *c)
+{
+    sj__edit *e = &c->ed;
+    sj__ebuf b;
+    int32_t t = -1;
+#ifndef SJ_NO_BACKEND
+    if (c->mode == SJ__MODE_WINDOW && c->open) {
+        uint16_t p = c->active != SJ__NONE && !c->key_press ? c->active : c->hot;
+        int want = p != SJ__NONE && c->desc[p].kind == SJ_K_TEXTFIELD && !sj__disabled(c, p);
+        if (want != c->cursor) {
+            c->cursor = (uint8_t)want;
+            sj_plat_set_cursor(c, want ? SJ_CURSOR_TEXT : SJ_CURSOR_ARROW);
+        }
+    }
+#endif
+    if (e->node == SJ__NONE) return -1;
+    sj__edit_load(c, &b);
+    sj__edit_rescroll(c, &b);
+    if (e->primary && c->active != e->node) {
+        e->primary = 0;
+        if (e->anchor != e->cursor)
+            sj__clip_set(c, SJ_CLIP_PRIMARY, b.s + SJ__MIN(e->anchor, e->cursor),
+                         SJ__MAX(e->anchor, e->cursor) - SJ__MIN(e->anchor, e->cursor));
+    }
+#if SJ_BLINK_MS
+    if (e->blink_next && c->win_active) {
+        uint32_t now = sj__now(c);
+        t = (int32_t)(e->blink_next - now);
+        if (t <= 0) {
+            int stop = (int32_t)(now - e->blink_stop) >= 0;
+            if (!stop || !e->caret_on) sj__damage(c, sj__edit_caret(c, &b));
+            e->caret_on = (uint8_t)(stop || !e->caret_on);
+            e->blink_next = stop ? 0 : sj__deadline(now + SJ_BLINK_MS);
+            t = stop ? -1 : SJ_BLINK_MS;
+        }
+    }
+#endif
+    {
+        sj_rect k = sj__edit_caret(c, &b);
+        if (!e->ime_on || k.x != e->ime_rect.x || k.y != e->ime_rect.y || k.h != e->ime_rect.h)
+            sj__ime(c, 1, k);
+    }
+    return t;
+}
+
+/* ---- from the backend ------------------------------------------------------------ */
+
+static void sj__edit_insert(sj_ctx *c, const char *s, int len, int how)
+{
+    sj__ebuf b;
+    sj__flush_move(c);
+    if (!s || c->ed.node == SJ__NONE || c->ed.node != c->focus) return;
+    if (len < 0) len = (int)strlen(s);
+    sj__edit_load(c, &b);
+    sj__edit_replace(c, SJ__MIN(c->ed.anchor, c->ed.cursor), SJ__MAX(c->ed.anchor, c->ed.cursor),
+                     s, len, how);
+    sj__edit_wake(c);
+}
+
+void sj_push_text(sj_ctx *c, const char *utf8, int len)
+{
+    if (c) sj__edit_insert(c, utf8, len, SJ__R_TYPE);
+}
+
+void sj_push_paste(sj_ctx *c, const char *utf8, int len)
+{
+    if (!c || c->ed.paste_node != c->ed.node) return;
+    c->ed.paste_node = SJ__NONE;
+    sj__edit_insert(c, utf8, len, SJ__R_EDIT);
 }
 /* ---- src/parse.c ---- */
 /* The .sj parser. Until it exists, layouts come from sj_load_static. */

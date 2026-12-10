@@ -8,6 +8,10 @@
  *
  * Link with -lX11 -lXext. Under a strict -std=c99, also -D_POSIX_C_SOURCE=200809L.
  *
+ * Text input goes through XIM (over-the-spot when the input method offers
+ * it). If LC_CTYPE is still "C", opening the window sets it from the
+ * environment, which XIM needs for UTF-8.
+ *
  * SJ_SCALE=1.5 overrides the scale; otherwise it comes from Xft.dpi.
  * SJ_X11_NO_SHM=1 presents with XPutImage instead of MIT-SHM.
  */
@@ -31,6 +35,8 @@
 #include <X11/Xutil.h>
 #include <X11/XKBlib.h>
 #include <X11/keysym.h>
+#include <X11/Xatom.h>
+#include <X11/cursorfont.h>
 #include <X11/extensions/XShm.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
@@ -41,6 +47,7 @@
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
+#include <locale.h>
 
 static struct {
     Display *dpy;
@@ -48,7 +55,16 @@ static struct {
     GC       gc;
     Visual  *vis;
     int      depth;
-    Atom     wm_protocols, wm_delete, net_wm_name, utf8;
+    Atom     wm_protocols, wm_delete, net_wm_name, utf8, clipboard, targets, sel_prop;
+    XIM      im;
+    XIC      ic;
+    int      spot;                   /* the input method takes a caret position */
+    int      ime_on;                 /* a text field has the focus */
+    Cursor   ibeam;
+    Time     last_time;              /* of the last input event: selections need one */
+    char    *clip[2];                /* what we offer, per SJ_CLIP_* */
+    int      clip_n[2], owned[2];
+    int      self_paste;             /* 1 + SJ_CLIP_*: a paste we answer ourselves */
     XImage  *img;
     XShmSegmentInfo shm;
     int      use_shm;
@@ -224,6 +240,51 @@ SJ_API void sj_plat_set_min_size(sj_ctx *ui, int16_t w, int16_t h)
     if (sj__x.dpy) sj__x_size_hints(sj__x_phys(w), sj__x_phys(h));
 }
 
+/* Over-the-spot if the input method can place its window at the caret, else
+   root style (its own window). No input method: text comes from keysyms. */
+static void sj__x_im_open(long mask)
+{
+    XIMStyles *styles = NULL;
+    XIMStyle style = 0;
+    unsigned short k;
+    long filter = 0;
+    const char *lc = setlocale(LC_CTYPE, NULL);
+    if (!lc || !strcmp(lc, "C") || !strcmp(lc, "POSIX")) setlocale(LC_CTYPE, "");
+    if (!XSupportsLocale()) return;
+    XSetLocaleModifiers("");
+    sj__x.im = XOpenIM(sj__x.dpy, NULL, NULL, NULL);
+    if (!sj__x.im) return;
+    if (!XGetIMValues(sj__x.im, XNQueryInputStyle, &styles, NULL) && styles) {
+        for (k = 0; k < styles->count_styles; k++) {
+            XIMStyle st = styles->supported_styles[k];
+            if (st == (XIMPreeditPosition | XIMStatusNothing)) style = st;
+            else if (st == (XIMPreeditNothing | XIMStatusNothing) && !style) style = st;
+        }
+        XFree(styles);
+    }
+    if (style & XIMPreeditPosition) {
+        XPoint spot;
+        XVaNestedList pre;
+        spot.x = 0; spot.y = 0;
+        pre = XVaCreateNestedList(0, XNSpotLocation, &spot, NULL);
+        sj__x.ic = XCreateIC(sj__x.im, XNInputStyle, style, XNClientWindow, sj__x.win,
+                             XNFocusWindow, sj__x.win, XNPreeditAttributes, pre, NULL);
+        XFree(pre);
+        sj__x.spot = sj__x.ic != NULL;
+    }
+    if (!sj__x.ic)
+        sj__x.ic = XCreateIC(sj__x.im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+                             XNClientWindow, sj__x.win, XNFocusWindow, sj__x.win, NULL);
+    if (!sj__x.ic) {
+        XCloseIM(sj__x.im);
+        sj__x.im = NULL;
+        return;
+    }
+    XUnsetICFocus(sj__x.ic);                 /* until a text field has the focus */
+    if (!XGetICValues(sj__x.ic, XNFilterEvents, &filter, NULL) && (filter & ~mask))
+        XSelectInput(sj__x.dpy, sj__x.win, mask | filter);
+}
+
 static void sj__x_set_nonblock(int fd)
 {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
@@ -233,9 +294,10 @@ static void sj__x_set_nonblock(int fd)
 SJ_API int sj_plat_open(sj_ctx *ui, const sj_plat_window *pw)
 {
     char n_protocols[] = "WM_PROTOCOLS", n_delete[] = "WM_DELETE_WINDOW",
-         n_name[] = "_NET_WM_NAME", n_utf8[] = "UTF8_STRING";
-    char *names[4];
-    Atom atoms[4];
+         n_name[] = "_NET_WM_NAME", n_utf8[] = "UTF8_STRING", n_clip[] = "CLIPBOARD",
+         n_targets[] = "TARGETS", n_prop[] = "SHOJI_SELECTION";
+    char *names[7];
+    Atom atoms[7];
     char res_name[] = "shoji", res_class[] = "Shoji";
     XClassHint cls;
     XSetWindowAttributes a;
@@ -275,11 +337,16 @@ SJ_API int sj_plat_open(sj_ctx *ui, const sj_plat_window *pw)
                               CWBackPixmap | CWBitGravity | CWEventMask, &a);
 
     names[0] = n_protocols; names[1] = n_delete; names[2] = n_name; names[3] = n_utf8;
-    XInternAtoms(d, names, 4, False, atoms);
+    names[4] = n_clip; names[5] = n_targets; names[6] = n_prop;
+    XInternAtoms(d, names, 7, False, atoms);
     sj__x.wm_protocols = atoms[0];
     sj__x.wm_delete = atoms[1];
     sj__x.net_wm_name = atoms[2];
     sj__x.utf8 = atoms[3];
+    sj__x.clipboard = atoms[4];
+    sj__x.targets = atoms[5];
+    sj__x.sel_prop = atoms[6];
+    sj__x_im_open(a.event_mask);
     XSetWMProtocols(d, sj__x.win, &sj__x.wm_delete, 1);
     cls.res_name = res_name;
     cls.res_class = res_class;
@@ -320,6 +387,16 @@ SJ_API void sj_plat_close(sj_ctx *ui)
     (void)ui;
     if (!sj__x.dpy) return;
     sj__x_fb_free();
+    if (sj__x.ic) XDestroyIC(sj__x.ic);
+    if (sj__x.im) XCloseIM(sj__x.im);
+    if (sj__x.ibeam) XFreeCursor(sj__x.dpy, sj__x.ibeam);
+    sj__x.ic = NULL;
+    sj__x.im = NULL;
+    sj__x.ibeam = 0;
+    free(sj__x.clip[0]);
+    free(sj__x.clip[1]);
+    sj__x.clip[0] = sj__x.clip[1] = NULL;
+    sj__x.owned[0] = sj__x.owned[1] = sj__x.self_paste = 0;
     XFreeGC(sj__x.dpy, sj__x.gc);
     XDestroyWindow(sj__x.dpy, sj__x.win);
     XCloseDisplay(sj__x.dpy);
@@ -367,6 +444,135 @@ SJ_API uint32_t sj_plat_time_ms(sj_ctx *ui)
     (void)ui;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint32_t)((unsigned long)ts.tv_sec * 1000u + (unsigned long)ts.tv_nsec / 1000000u);
+}
+
+SJ_API void sj_plat_set_cursor(sj_ctx *ui, int cursor)
+{
+    (void)ui;
+    if (!sj__x.dpy) return;
+    if (cursor == SJ_CURSOR_TEXT) {
+        if (!sj__x.ibeam) sj__x.ibeam = XCreateFontCursor(sj__x.dpy, XC_xterm);
+        XDefineCursor(sj__x.dpy, sj__x.win, sj__x.ibeam);
+    } else {
+        XUndefineCursor(sj__x.dpy, sj__x.win);
+    }
+}
+
+static Atom sj__x_sel(int which) { return which == SJ_CLIP_PRIMARY ? XA_PRIMARY : sj__x.clipboard; }
+
+SJ_API void sj_plat_clip_set(sj_ctx *ui, int which, const char *utf8, int len)
+{
+    char *p;
+    (void)ui;
+    if (!sj__x.dpy || (unsigned)which > 1u || len < 0) return;
+    p = (char *)realloc(sj__x.clip[which], (size_t)len + 1);
+    if (!p) return;
+    memcpy(p, utf8, (size_t)len);
+    sj__x.clip[which] = p;
+    sj__x.clip_n[which] = len;
+    XSetSelectionOwner(sj__x.dpy, sj__x_sel(which), sj__x.win, sj__x.last_time);
+    sj__x.owned[which] = XGetSelectionOwner(sj__x.dpy, sj__x_sel(which)) == sj__x.win;
+}
+
+SJ_API void sj_plat_clip_request(sj_ctx *ui, int which)
+{
+    (void)ui;
+    if (!sj__x.dpy || (unsigned)which > 1u) return;
+    if (sj__x.owned[which]) { sj__x.self_paste = which + 1; return; }   /* answered in sj_plat_wait */
+    XConvertSelection(sj__x.dpy, sj__x_sel(which), sj__x.utf8, sj__x.sel_prop, sj__x.win,
+                      sj__x.last_time);
+}
+
+SJ_API void sj_plat_ime(sj_ctx *ui, int on, sj_rect caret)
+{
+    (void)ui;
+    if (!sj__x.ic) return;
+    sj__x.ime_on = on;
+    if (!on) {
+        char *s = Xutf8ResetIC(sj__x.ic);    /* drops an unfinished composition */
+        if (s) XFree(s);
+        XUnsetICFocus(sj__x.ic);
+        return;
+    }
+    if (sj__x.spot) {
+        XPoint spot;
+        XVaNestedList pre;
+        spot.x = caret.x;
+        spot.y = (short)(caret.y + caret.h);
+        pre = XVaCreateNestedList(0, XNSpotLocation, &spot, NULL);
+        XSetICValues(sj__x.ic, XNPreeditAttributes, pre, NULL);
+        XFree(pre);
+    }
+    XSetICFocus(sj__x.ic);
+}
+
+static void sj__x_sel_request(const XSelectionRequestEvent *rq)
+{
+    XSelectionEvent re;
+    int which = rq->selection == sj__x.clipboard ? 0 : rq->selection == XA_PRIMARY ? 1 : -1;
+    Atom prop = rq->property != None ? rq->property : rq->target;   /* None: an old client */
+    memset(&re, 0, sizeof re);
+    re.type = SelectionNotify;
+    re.requestor = rq->requestor;
+    re.selection = rq->selection;
+    re.target = rq->target;
+    re.time = rq->time;
+    re.property = None;
+    if (which >= 0 && sj__x.owned[which]) {
+        if (rq->target == sj__x.targets) {
+            Atom list[2];
+            list[0] = sj__x.targets;
+            list[1] = sj__x.utf8;
+            XChangeProperty(sj__x.dpy, rq->requestor, prop, XA_ATOM, 32, PropModeReplace,
+                            (unsigned char *)list, 2);
+            re.property = prop;
+        } else if (rq->target == sj__x.utf8) {
+            XChangeProperty(sj__x.dpy, rq->requestor, prop, sj__x.utf8, 8, PropModeReplace,
+                            (unsigned char *)sj__x.clip[which], sj__x.clip_n[which]);
+            re.property = prop;
+        }
+    }
+    XSendEvent(sj__x.dpy, rq->requestor, False, 0, (XEvent *)&re);
+}
+
+/* The answer to XConvertSelection. Without UTF8_STRING the owner gets asked for
+   STRING; INCR (huge) transfers are not supported. */
+static void sj__x_sel_notify(sj_ctx *ui, const XSelectionEvent *se)
+{
+    Atom type;
+    int format;
+    unsigned long n, after;
+    unsigned char *data = NULL;
+    if (se->property == None) {
+        if (se->target == sj__x.utf8)
+            XConvertSelection(sj__x.dpy, se->selection, XA_STRING, sj__x.sel_prop, sj__x.win,
+                              se->time);
+        return;
+    }
+    if (XGetWindowProperty(sj__x.dpy, sj__x.win, se->property, 0, 0x7FFFFFF, True,
+                           AnyPropertyType, &type, &format, &n, &after, &data) != Success)
+        return;
+    if ((type == sj__x.utf8 || type == XA_STRING) && format == 8 && n < 0x10000)
+        sj_push_paste(ui, (const char *)data, (int)n);
+    if (data) XFree(data);
+}
+
+/* Text of a key when there is no input method: Latin-1 and Unicode keysyms. */
+static int sj__x_keysym_utf8(KeySym ks, char *out)
+{
+    unsigned long cp = (ks >= 0x20 && ks <= 0x7E) || (ks >= 0xA0 && ks <= 0xFF) ? ks
+                     : (ks & 0xFF000000ul) == 0x01000000ul ? ks & 0xFFFFFFul : 0;
+    if (!cp) return 0;
+    if (cp < 0x80) { out[0] = (char)cp; return 1; }
+    if (cp < 0x800) { out[0] = (char)(0xC0 | cp >> 6); out[1] = (char)(0x80 | (cp & 63)); return 2; }
+    if (cp < 0x10000) {
+        out[0] = (char)(0xE0 | cp >> 12); out[1] = (char)(0x80 | (cp >> 6 & 63));
+        out[2] = (char)(0x80 | (cp & 63));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | cp >> 18); out[1] = (char)(0x80 | (cp >> 12 & 63));
+    out[2] = (char)(0x80 | (cp >> 6 & 63)); out[3] = (char)(0x80 | (cp & 63));
+    return 4;
 }
 
 static int sj__x_mods(unsigned state)
@@ -423,6 +629,7 @@ static void sj__x_flush_motion(sj_ctx *ui, sj__x_batch *b)
 
 static void sj__x_handle(sj_ctx *ui, XEvent *ev, sj__x_batch *b)
 {
+    if (XFilterEvent(ev, None)) return;      /* the input method took it */
     switch (ev->type) {
     case MotionNotify:
         b->moved = 1;
@@ -434,6 +641,7 @@ static void sj__x_handle(sj_ctx *ui, XEvent *ev, sj__x_batch *b)
         unsigned bt = ev->xbutton.button;
         int button = bt == Button1 ? SJ_BUTTON_LEFT : bt == Button2 ? SJ_BUTTON_MIDDLE :
                      bt == Button3 ? SJ_BUTTON_RIGHT : 0;
+        sj__x.last_time = ev->xbutton.time;
         if (!button) break;                  /* wheel: no scroll in the core yet */
         sj__x_flush_motion(ui, b);
         sj_push_mouse_button(ui, (int16_t)ev->xbutton.x, (int16_t)ev->xbutton.y, button,
@@ -443,22 +651,36 @@ static void sj__x_handle(sj_ctx *ui, XEvent *ev, sj__x_batch *b)
     case KeyPress:
     case KeyRelease: {
         KeySym ks = NoSymbol;
-        char buf[32];
-        unsigned kc = ev->xkey.keycode & 255u;
+        char small[64], *text = small;
+        unsigned kc = ev->xkey.keycode & 255u;    /* 0: text committed by the input method */
         unsigned char bit = (unsigned char)(1u << (kc & 7u));
-        int mods = sj__x_mods(ev->xkey.state), key, state;
-        XLookupString(&ev->xkey, buf, (int)sizeof buf, &ks, NULL);
+        int mods = sj__x_mods(ev->xkey.state), key, state, n = 0;
+        sj__x.last_time = ev->xkey.time;
+        if (ev->type == KeyPress && sj__x.ic) {
+            Status st;
+            n = Xutf8LookupString(sj__x.ic, &ev->xkey, small, (int)sizeof small, &ks, &st);
+            if (st == XBufferOverflow && (text = (char *)malloc((size_t)n)) != NULL)
+                n = Xutf8LookupString(sj__x.ic, &ev->xkey, text, n, &ks, &st);
+            if (!text || (st != XLookupChars && st != XLookupBoth)) n = 0;
+            if (st != XLookupKeySym && st != XLookupBoth) ks = NoSymbol;
+        } else {
+            XLookupString(&ev->xkey, small, (int)sizeof small, &ks, NULL);
+            if (ev->type == KeyPress) n = sj__x_keysym_utf8(ks, small);
+        }
         key = sj__x_key(ks, &mods);
+        state = 0;
         if (ev->type == KeyPress) {
-            state = (sj__x.held[kc >> 3] & bit) ? 2 : 1;
+            state = kc && (sj__x.held[kc >> 3] & bit) ? 2 : 1;
             sj__x.held[kc >> 3] |= bit;
         } else {
-            state = 0;
             sj__x.held[kc >> 3] &= (unsigned char)~bit;
         }
-        if (key == SJ_KEY_NONE) break;
         sj__x_flush_motion(ui, b);
-        sj_push_key(ui, key, mods, state);
+        if (key != SJ_KEY_NONE) sj_push_key(ui, key, mods, state);
+        /* Ctrl, Alt and Super chords are commands, not text */
+        if (n > 0 && !(ev->xkey.state & (ControlMask | Mod1Mask | Mod4Mask)))
+            sj_push_text(ui, text, n);
+        if (text != small) free(text);
         break;
     }
     case LeaveNotify:
@@ -470,6 +692,8 @@ static void sj__x_handle(sj_ctx *ui, XEvent *ev, sj__x_batch *b)
     case FocusOut:
         if (ev->xfocus.mode == NotifyGrab || ev->xfocus.mode == NotifyUngrab) break;
         if (ev->type == FocusOut) memset(sj__x.held, 0, sizeof sj__x.held);
+        if (sj__x.ic && ev->type == FocusOut) XUnsetICFocus(sj__x.ic);
+        if (sj__x.ic && ev->type == FocusIn && sj__x.ime_on) XSetICFocus(sj__x.ic);
         sj__x_flush_motion(ui, b);
         sj_push_focus(ui, ev->type == FocusIn);
         break;
@@ -494,6 +718,17 @@ static void sj__x_handle(sj_ctx *ui, XEvent *ev, sj__x_batch *b)
             sj__x_flush_motion(ui, b);
             sj_push_close(ui);
         }
+        break;
+    case SelectionRequest:
+        sj__x_sel_request(&ev->xselectionrequest);
+        break;
+    case SelectionNotify:
+        sj__x_flush_motion(ui, b);
+        sj__x_sel_notify(ui, &ev->xselection);
+        break;
+    case SelectionClear:
+        if (ev->xselectionclear.selection == sj__x.clipboard) sj__x.owned[0] = 0;
+        if (ev->xselectionclear.selection == XA_PRIMARY) sj__x.owned[1] = 0;
         break;
     case MappingNotify:
         XRefreshKeyboardMapping(&ev->xmapping);
@@ -525,6 +760,11 @@ SJ_API void sj_plat_wait(sj_ctx *ui, int32_t timeout_ms)
 {
     uint32_t start = sj_plat_time_ms(ui);
     if (!sj__x.dpy) return;
+    if (sj__x.self_paste) {
+        int w = sj__x.self_paste - 1;
+        sj__x.self_paste = 0;
+        if (sj__x.owned[w]) { sj_push_paste(ui, sj__x.clip[w], sj__x.clip_n[w]); return; }
+    }
     for (;;) {
         struct pollfd fds[2];
         sj__x_batch b;

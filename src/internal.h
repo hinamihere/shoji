@@ -48,6 +48,13 @@
 #ifndef SJ_DCLICK_MS
 #define SJ_DCLICK_MS 500
 #endif
+#ifndef SJ_UNDO_BYTES
+#define SJ_UNDO_BYTES 256             /* 0 compiles undo out */
+#endif
+#ifndef SJ_BLINK_MS
+#define SJ_BLINK_MS 530               /* 0: a solid caret, no timer */
+#endif
+#define SJ__BLINK_FOR_MS 10000        /* then the caret stays solid and the timer stops */
 #ifndef SJ_TEXT_DEFAULT_CAP
 #define SJ_TEXT_DEFAULT_CAP 64
 #endif
@@ -197,6 +204,29 @@ enum { SJ__MODE_NONE, SJ__MODE_WINDOW, SJ__MODE_OFFSCREEN };
 
 /* Memory: [ctx | persistent tables | layout region, grows up to lo ... hi,
    scratch grows down]. Node indexes are uint16_t, SJ__NONE = no node. */
+#define SJ__UNDO_RECS 16
+
+/* Replaced [pos, pos+del) with ins bytes; data = deleted then inserted bytes at off. */
+typedef struct sj__undo_rec { uint16_t pos, del, ins, off; } sj__undo_rec;
+
+/* The focused text field's state; only one field edits at a time. Offsets are
+   bytes on code point boundaries, anchor..cursor is the selection. */
+typedef struct sj__edit {
+    uint16_t node, cursor, anchor;
+    int16_t  scroll;                  /* px the text is shifted left */
+    uint8_t  caret_on, typing;        /* typing: the last undo record may grow */
+    uint8_t  primary, ime_on;         /* primary: selection changed, offer it */
+    uint16_t paste_node;
+    uint32_t blink_next, blink_stop;  /* ms; blink_next 0 = no timer */
+    sj_rect  ime_rect;
+#if SJ_UNDO_BYTES
+    uint8_t      nrec, cur;           /* records below cur are undoable */
+    uint16_t     used;
+    sj__undo_rec rec[SJ__UNDO_RECS];
+    char         bytes[SJ_UNDO_BYTES];
+#endif
+} sj__edit;
+
 struct sj_ctx {
     unsigned char *base, *end, *layout_base, *lo, *hi;
     size_t peak;
@@ -236,6 +266,8 @@ struct sj_ctx {
     uint32_t click_time;
     int      clicks;
     int      mods;
+    sj__edit ed;
+    uint8_t  win_active, cursor;
 
     uint8_t    mode, open, quit;
     uint8_t    close_pending;         /* 1 queued, 2 polled */
@@ -274,6 +306,16 @@ static int      sj__disabled(const sj_ctx *c, unsigned i);
 static void     sj__set_hot(sj_ctx *c, uint16_t n);
 static void     sj__set_focus(sj_ctx *c, uint16_t n, int visible);
 static uint32_t sj__now(sj_ctx *c);
+static void     sj__edit_focus(sj_ctx *c, uint16_t from, uint16_t to, int keyboard);
+static int      sj__edit_key(sj_ctx *c, unsigned i, int key, int mods);
+static void     sj__edit_press(sj_ctx *c, unsigned i, int extend);
+static void     sj__edit_drag(sj_ctx *c, unsigned i);
+static void     sj__edit_middle(sj_ctx *c, unsigned i);
+static void     sj__edit_wake(sj_ctx *c);
+static sj_rect  sj__field_inner(sj_ctx *c, unsigned i);
+static void     sj__edit_draw(sj_ctx *c, unsigned i, sj_rect inner, uint32_t fg);
+static void     sj__edit_touched(sj_ctx *c, unsigned i);
+static int32_t  sj__edit_frame(sj_ctx *c);
 static sj_rect  sj__node_rect(const sj_ctx *c, unsigned i);
 static sj_rect  sj__intersect(sj_rect a, sj_rect b);
 static sj_rect  sj__inflate(sj_rect r, int d);

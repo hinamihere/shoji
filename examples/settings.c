@@ -53,6 +53,7 @@ int main(void)
 
     while (sj_wait(ui)) {
         while (sj_poll(ui, &ev)) {
+            if (ev.type == SJ_CHANGE && ev.id == ID_NAME) printf("name \"%s\"\n", name);
             if (ev.type == SJ_CHANGE && ev.id == ID_VOLUME) printf("volume %d\n", volume);
             if (ev.type == SJ_CHANGE && ev.id == ID_NOTIFY) printf("notify %d\n", notify);
             if (ev.type == SJ_CLICK && ev.id == ID_SAVE)

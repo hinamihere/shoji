@@ -122,6 +122,8 @@ sj_ctx *sj_init(void *mem, size_t size)
     c->hi = end;
     sj__note_peak(c);
     c->hot = c->active = c->focus = SJ__NONE;
+    c->ed.node = c->ed.paste_node = SJ__NONE;
+    c->win_active = 1;
     c->scale = 256;
     c->theme = sj__theme_default();
     return c;
@@ -453,6 +455,7 @@ int sj_load_static(sj_ctx *c, const sj_layout_static *L)
     /* the old tree goes away here */
     c->n = 0;
     c->lo = c->layout_base;
+    sj__edit_focus(c, c->focus, SJ__NONE, 0);
     c->hot = c->active = c->focus = SJ__NONE;
     c->key_press = 0;
     c->nodes = (sj__node *)sj__alloc_layout(c, n * sizeof(sj__node));
@@ -546,13 +549,14 @@ static void sj__dyn_compact(sj_ctx *c)
     c->lo = o;
 }
 
-static void sj__store_text(sj_ctx *c, unsigned i, const char *s, size_t len)
+/* Room for at least want bytes, so an unbound text field can be edited. */
+static void sj__store_text(sj_ctx *c, unsigned i, const char *s, size_t len, size_t want)
 {
     sj__node *N = &c->nodes[i];
     sj__dyn *d = N->dyn ? sj__dyn_at(c, N->dyn) : NULL;
     if (len > 0xFFF0u) len = 0xFFF0u;
-    if (!d || d->cap < len) {
-        size_t cap = (len + 7) & ~(size_t)7;
+    if (!d || d->cap < len || d->cap < want) {
+        size_t cap = (SJ__MAX(len, want) + 7) & ~(size_t)7;
         if (cap < 16) cap = 16;
         d = (sj__dyn *)sj__alloc_layout(c, sizeof *d + cap);
         if (!d) {
@@ -590,7 +594,7 @@ void sj_set_text(sj_ctx *c, int id, const char *text)
         memmove(buf, text, len);
         buf[len] = 0;
     } else {
-        sj__store_text(c, i, text, len);
+        sj__store_text(c, i, text, len, 0);
     }
     sj__mark_layout(c, i);
 #ifndef SJ_NO_BACKEND
@@ -606,6 +610,7 @@ static void sj__drop_state_in(sj_ctx *c, unsigned root)
 {
     if (c->focus != SJ__NONE && sj__inside(c, c->focus, root)) {
         sj__mark(c, c->focus, SJ__D_PAINT);
+        sj__edit_focus(c, c->focus, SJ__NONE, 0);
         c->focus = SJ__NONE;
     }
     if (c->active != SJ__NONE && sj__inside(c, c->active, root)) {
@@ -743,6 +748,7 @@ static void sj__set_focus(sj_ctx *c, uint16_t n, int visible)
     sj__cancel_key_press(c);
     if (c->focus != SJ__NONE) sj__mark(c, c->focus, SJ__D_PAINT);
     if (n != SJ__NONE) sj__mark(c, n, SJ__D_PAINT);
+    sj__edit_focus(c, c->focus, n, visible);
     c->focus = n;
     c->focus_visible = (uint8_t)!!visible;
 }
@@ -842,6 +848,13 @@ void sj_push_mouse_button(sj_ctx *c, int16_t x, int16_t y, int button, int down,
     c->mods = mods;
     sj_push_mouse_move(c, x, y);
     sj__flush_move(c);
+    if (button == SJ_BUTTON_MIDDLE && down && c->n && c->active == SJ__NONE) {
+        h = sj__hit(c, x, y);
+        if (h != SJ__NONE && c->desc[h].kind == SJ_K_TEXTFIELD && !sj__disabled(c, h)) {
+            sj__set_focus(c, h, 0);
+            sj__edit_middle(c, h);
+        }
+    }
     if (button != SJ_BUTTON_LEFT || !c->n) return;
     h = c->hot != SJ__NONE ? c->hot : sj__hit(c, x, y);
     if (down) {
@@ -910,7 +923,13 @@ void sj_push_key(sj_ctx *c, int key, int mods, int state)
 
 void sj_push_focus(sj_ctx *c, int focused)
 {
-    if (!c || focused) return;
+    if (!c) return;
+    c->win_active = (uint8_t)!!focused;
+    if (c->ed.node != SJ__NONE) {             /* the caret shows only in the active window */
+        sj__mark(c, c->ed.node, SJ__D_PAINT);
+        if (focused) sj__edit_wake(c);
+    }
+    if (focused) return;
     if (c->active != SJ__NONE) {             /* window lost the focus mid-press */
         uint16_t a = c->active;
         int keyed = c->key_press;
@@ -1016,6 +1035,7 @@ static int sj__open_window(sj_ctx *c)
 int32_t sj_frame(sj_ctx *c)
 {
     unsigned long arranged;
+    int32_t t;
     if (!c) return -1;
     sj__flush_move(c);
     if (!c->n) return -1;
@@ -1038,6 +1058,7 @@ int32_t sj_frame(sj_ctx *c)
         c->move_pending = 1;                 /* things moved under a still pointer */
         sj__flush_move(c);
     }
+    t = sj__edit_frame(c);
     if (c->nodes[0].dirty) sj__collect_pass(c);
     if (c->n_damage) {
         sj__render(c);
@@ -1056,7 +1077,7 @@ int32_t sj_frame(sj_ctx *c)
         c->n_damage = 0;
     }
     c->stats.frames++;
-    return -1;
+    return t;
 }
 
 int sj_wait(sj_ctx *c)
