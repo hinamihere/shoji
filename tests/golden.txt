@@ -1,0 +1,9 @@
+# case                   size     FNV-1a 64 of the RGB bytes
+settings                 400x300@1 a64cdfa571df8d7b
+save_hover               400x300@1 8a68781acbed7199
+save_pressed             400x300@1 5164d3a485780561
+slider_focused           400x300@1 3f7b3d0f87a2c7e7
+unchecked                400x300@1 46e1cba682d5a160
+disabled_long_text       400x300@1 dfde1435d61bb8ec
+resized                  320x260@1 f631a0c8905f1cdc
+settings_2x_focus        800x600@2 9f46ae5e64718e25

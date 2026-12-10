@@ -1,0 +1,235 @@
+/* shoji.h - a small retained-mode UI library in C99 - MIT-0
+ *
+ * Generated from src/ by tools/amalgamate.sh. Edit the files in src/.
+ *
+ * In exactly one C file:
+ *     #define SHOJI_IMPLEMENTATION
+ *     #include "shoji.h"
+ */
+#ifndef SHOJI_H
+#define SHOJI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifndef SJ_API
+#define SJ_API extern
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ===== App API ======================================================== */
+
+typedef struct sj_ctx sj_ctx;
+
+typedef struct sj_event {
+    int type;   /* SJ_CLICK, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE    */
+    int id;     /* which widget (the enum from your .sj.h); 0 = the window     */
+    int value;  /* new value, click count, or key code (SJ_KEY_*)              */
+    int mods;   /* SJ_MOD_SHIFT | SJ_MOD_CTRL | SJ_MOD_ALT | SJ_MOD_CMD        */
+} sj_event;
+
+enum { SJ_CLICK = 1, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE };
+enum { SJ_MOD_SHIFT = 1, SJ_MOD_CTRL = 2, SJ_MOD_ALT = 4, SJ_MOD_CMD = 8 };
+
+enum {
+    SJ_KEY_NONE, SJ_KEY_TAB, SJ_KEY_ENTER, SJ_KEY_ESCAPE, SJ_KEY_BACKSPACE,
+    SJ_KEY_DELETE, SJ_KEY_INSERT, SJ_KEY_LEFT, SJ_KEY_RIGHT, SJ_KEY_UP,
+    SJ_KEY_DOWN, SJ_KEY_HOME, SJ_KEY_END, SJ_KEY_PAGE_UP, SJ_KEY_PAGE_DOWN,
+    SJ_KEY_SPACE,
+    SJ_KEY_A, SJ_KEY_B, SJ_KEY_C, SJ_KEY_D, SJ_KEY_E, SJ_KEY_F, SJ_KEY_G,
+    SJ_KEY_H, SJ_KEY_I, SJ_KEY_J, SJ_KEY_K, SJ_KEY_L, SJ_KEY_M, SJ_KEY_N,
+    SJ_KEY_O, SJ_KEY_P, SJ_KEY_Q, SJ_KEY_R, SJ_KEY_S, SJ_KEY_T, SJ_KEY_U,
+    SJ_KEY_V, SJ_KEY_W, SJ_KEY_X, SJ_KEY_Y, SJ_KEY_Z,
+    SJ_KEY_0, SJ_KEY_1, SJ_KEY_2, SJ_KEY_3, SJ_KEY_4, SJ_KEY_5, SJ_KEY_6,
+    SJ_KEY_7, SJ_KEY_8, SJ_KEY_9,
+    SJ_KEY_F1, SJ_KEY_F2, SJ_KEY_F3, SJ_KEY_F4, SJ_KEY_F5, SJ_KEY_F6,
+    SJ_KEY_F7, SJ_KEY_F8, SJ_KEY_F9, SJ_KEY_F10, SJ_KEY_F11, SJ_KEY_F12
+};
+
+/* every program */
+SJ_API sj_ctx *sj_init(void *mem, size_t size);   /* NULL if mem is too small   */
+SJ_API int     sj_load(sj_ctx *ui, const char *path); /* 1 ok, 0 failed (sj_error) */
+SJ_API int     sj_wait(sj_ctx *ui);               /* draw, then sleep until something
+                                                     happens; 0 when the window was
+                                                     closed or sj_quit was called */
+SJ_API int     sj_poll(sj_ctx *ui, sj_event *ev); /* 1 = got an event, 0 = none  */
+
+/* binding: the widget reads and writes your variable */
+SJ_API void sj_bind_int (sj_ctx *ui, int id, int *value);          /* checkbox, slider */
+SJ_API void sj_bind_text(sj_ctx *ui, int id, char *buf, size_t size); /* text field, label */
+SJ_API void sj_touch    (sj_ctx *ui, int id);     /* "I changed the bound variable" */
+
+/* acting on a widget */
+SJ_API void sj_set_text(sj_ctx *ui, int id, const char *text); /* id 0: window title */
+SJ_API void sj_show    (sj_ctx *ui, int id, int on);
+SJ_API void sj_enable  (sj_ctx *ui, int id, int on);
+SJ_API void sj_focus   (sj_ctx *ui, int id);      /* 0 clears the focus           */
+
+/* the rest */
+SJ_API void        sj_wake (sj_ctx *ui);          /* the only thread-safe call    */
+SJ_API void        sj_quit (sj_ctx *ui);          /* next sj_wait returns 0       */
+SJ_API const char *sj_error(sj_ctx *ui);          /* last error, NULL if none     */
+
+/* ===== Advanced API =================================================== */
+
+typedef struct sj_rect { int16_t x, y, w, h; } sj_rect;
+
+/* A layout as sj2c emits it: nodes in preorder, so the children of node i
+   are i+1 .. end-1. Sizes are logical px. */
+typedef struct sj_node_desc {
+    uint8_t  kind, style, grow, align;
+    uint16_t flags;
+    uint16_t end;
+    uint16_t parent;    /* 0xFFFF for the root */
+    uint16_t text;      /* offset into strings, 0xFFFF = none */
+    int32_t  id;        /* 0 = anonymous */
+    int16_t  w, h;      /* or SJ_AUTO, SJ_FILL */
+    uint8_t  pad[4];    /* top right bottom left */
+    uint8_t  gap;
+    uint8_t  nargs;
+    uint16_t args;
+} sj_node_desc;
+
+typedef struct sj_layout_static {
+    uint16_t            version;
+    uint16_t            n_nodes;
+    uint16_t            n_args;
+    const sj_node_desc *nodes;
+    const int32_t      *args;
+    const char         *strings;
+    uint32_t            strings_size;
+} sj_layout_static;
+
+#define SJ_FORMAT_VERSION 1
+
+enum {
+    SJ_K_WINDOW, SJ_K_COLUMN, SJ_K_ROW, SJ_K_SPACER, SJ_K_LABEL, SJ_K_BUTTON,
+    SJ_K_CHECKBOX, SJ_K_SLIDER, SJ_K_TEXTFIELD, SJ_K_COUNT
+};
+
+enum { SJ_STYLE_NONE, SJ_STYLE_PRIMARY, SJ_STYLE_DANGER, SJ_STYLE_FLAT,
+       SJ_STYLE_MUTED, SJ_STYLE_TITLE, SJ_STYLE_COUNT };
+
+/* SJ_A_DEFAULT is start on the main axis and stretch on the cross axis. */
+enum { SJ_A_DEFAULT, SJ_A_START, SJ_A_CENTER, SJ_A_END, SJ_A_STRETCH, SJ_A_BETWEEN };
+#define SJ_AL(main, cross) ((uint8_t)((main) | ((cross) << 3)))
+
+#define SJ_F_HIDDEN   0x0001u
+#define SJ_F_DISABLED 0x0002u
+#define SJ_F_MINMAX   0x0004u  /* args start with min_w min_h max_w max_h */
+#define SJ_F_CHECKED  0x0008u
+#define SJ_F_DEFAULT  0x0010u
+#define SJ_F_CANCEL   0x0020u
+#define SJ_F_NOTAB    0x0040u
+#define SJ_F_NORESIZE 0x0080u
+#define SJ_F_SELF(a)  ((uint16_t)((a) << 8))
+
+#define SJ_AUTO (-1)
+#define SJ_FILL (-2)
+
+typedef struct sj_stats {
+    size_t   mem_size, mem_used, mem_peak;   /* bytes */
+    unsigned nodes;
+    unsigned long frames, rects, pixels;     /* pixels: area of rendered damage */
+    unsigned long measured, arranged;
+} sj_stats;
+
+SJ_API int     sj_load_static(sj_ctx *ui, const sj_layout_static *layout);
+SJ_API int     sj_id_of(const char *name);          /* same hash as sj2c */
+SJ_API sj_rect sj_get_rect(sj_ctx *ui, int id);     /* physical px; empty if hidden or absent */
+SJ_API void    sj_cancel_close(sj_ctx *ui);         /* while handling SJ_CLOSE */
+SJ_API void    sj_stats_get(sj_ctx *ui, sj_stats *out);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* SHOJI_H */
+
+/* ===== Backend API: only for writing a platform backend ================= */
+#if (defined(SJ_BACKEND_API) || defined(SHOJI_IMPLEMENTATION)) && !defined(SHOJI__BACKEND_H)
+#define SHOJI__BACKEND_H
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Pixel (x, y) of the window is at
+   (uint8_t *)pixels + (y - y0) * stride + (x - x0) * 4  (0x00RRGGBB, native order) */
+typedef struct sj_surface {
+    void    *pixels;
+    int32_t  stride;
+    int16_t  x0, y0, w, h;
+} sj_surface;
+
+typedef struct sj_plat_window {
+    const char *title;       /* UTF-8 */
+    int16_t     w, h;        /* logical px */
+    int16_t     min_w, min_h;
+    uint8_t     resizable;
+} sj_plat_window;
+
+enum { SJ_BUTTON_LEFT = 1, SJ_BUTTON_MIDDLE, SJ_BUTTON_RIGHT };
+enum { SJ_MOD_SHORTCUT = 16,   /* Ctrl on X11, Cmd on macOS    */
+       SJ_MOD_WORD     = 32 }; /* Ctrl on X11, Option on macOS */
+
+/* Defined by the backend (shoji_x11.h, shoji_cocoa.h). Sizes are logical px. */
+#ifndef SJ_NO_BACKEND
+SJ_API int      sj_plat_open        (sj_ctx *ui, const sj_plat_window *win);
+SJ_API void     sj_plat_close       (sj_ctx *ui);
+SJ_API void     sj_plat_set_title   (sj_ctx *ui, const char *utf8);
+SJ_API void     sj_plat_set_min_size(sj_ctx *ui, int16_t w, int16_t h);
+SJ_API void     sj_plat_wait        (sj_ctx *ui, int32_t timeout_ms);
+SJ_API void     sj_plat_wake        (sj_ctx *ui);
+SJ_API uint32_t sj_plat_time_ms     (sj_ctx *ui);
+SJ_API void     sj_plat_present     (sj_ctx *ui, const sj_rect *rects, int n);
+#endif
+
+/* Called by the backend. Positions are physical px; each call is handled at once. */
+SJ_API void    sj_push_resize      (sj_ctx *ui, int16_t w, int16_t h, uint16_t scale256,
+                                    const sj_surface *fb);
+SJ_API void    sj_push_expose      (sj_ctx *ui, sj_rect r);
+SJ_API void    sj_push_mouse_move  (sj_ctx *ui, int16_t x, int16_t y);
+SJ_API void    sj_push_mouse_button(sj_ctx *ui, int16_t x, int16_t y, int button,
+                                    int down, int mods);
+SJ_API void    sj_push_mouse_leave (sj_ctx *ui);
+SJ_API void    sj_push_key         (sj_ctx *ui, int key, int mods,
+                                    int state); /* 0 up, 1 down, 2 repeat */
+SJ_API void    sj_push_focus       (sj_ctx *ui, int focused);
+SJ_API void    sj_push_close       (sj_ctx *ui);
+SJ_API void    sj_push_wake        (sj_ctx *ui);
+SJ_API int32_t sj_frame            (sj_ctx *ui); /* lay out, render, present;
+                                                    ms until the next timer or -1 */
+
+/* Offscreen target: render into a caller buffer instead of a window (tests,
+   embedded). Set it before the first sj_wait, then hand over the buffer with
+   sj_push_resize. Every hook may be NULL. */
+typedef struct sj_target {
+    void     (*push)(void *user, int x, int y, int w, int h,
+                     const void *pixels, int stride);   /* a rendered rect */
+    void     (*wait)(void *user, int32_t timeout_ms);   /* sleep, push input */
+    void     (*wake)(void *user);                       /* thread-safe */
+    uint32_t (*time_ms)(void *user);
+    void      *user;
+} sj_target;
+
+SJ_API void sj_set_target(sj_ctx *ui, const sj_target *target);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* SHOJI__BACKEND_H */
+
+/* ===== Implementation ================================================= */
+#if defined(SHOJI_IMPLEMENTATION) && !defined(SHOJI__IMPLEMENTED)
+#define SHOJI__IMPLEMENTED
+#include "internal.h"
+#include "font.c"
+#include "text.c"
+#include "core.c"
+#include "layout.c"
+#include "render.c"
+#include "widgets.c"
+#include "parse.c"
+#endif

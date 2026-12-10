@@ -1,0 +1,52 @@
+# GNU make 3.81 or later.
+CC     ?= cc
+O      ?= build
+WARN    = -std=c99 -pedantic -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
+          -Wmissing-prototypes -Wcast-align -Wvla -Wundef -Wconversion -Wsign-conversion \
+          -Wdouble-promotion -Wwrite-strings
+CFLAGS ?= -O2 -g
+SAN     = -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+
+SRC   = src/shoji.h.in $(wildcard src/*.c src/*.h)
+TESTS = $(O)/unit $(O)/golden
+
+all: shoji.h $(TESTS)
+
+shoji.h: $(SRC) tools/amalgamate.sh
+	tools/amalgamate.sh src > $@
+
+# Tests do not use -Wconversion: it targets the library, not test code.
+$(O)/%: tests/%.c tests/test.h shoji.h
+	@mkdir -p $(O) build/images
+	$(CC) $(filter-out -Wconversion -Wsign-conversion,$(WARN)) $(CFLAGS) $(CFLAGS_EXTRA) -o $@ $<
+
+# The library itself, with every warning, as a user would compile it.
+$(O)/lib.o: shoji.h
+	@mkdir -p $(O)
+	printf '#define SHOJI_IMPLEMENTATION\n#define SJ_NO_BACKEND\n#include "shoji.h"\n' | \
+		$(CC) $(WARN) $(CFLAGS) $(CFLAGS_EXTRA) -I. -x c -c -o $@ -
+
+check: $(O)/lib.o $(TESTS)
+	$(O)/unit
+	$(O)/golden
+
+sanitize:
+	$(MAKE) O=build/san CFLAGS="-O1 -g $(SAN)" check
+
+golden-update: $(O)/golden
+	@mkdir -p build/images
+	$(O)/golden -u -w build/images
+
+dist-check:
+	tools/amalgamate.sh src | cmp -s - shoji.h || { echo "shoji.h is stale: run make"; exit 1; }
+
+size: shoji.h
+	@mkdir -p $(O)
+	printf '#define SHOJI_IMPLEMENTATION\n#define SJ_NO_BACKEND\n#define NDEBUG\n#include "shoji.h"\n' | \
+		$(CC) -std=c99 -Os -I. -x c -c -o $(O)/size.o -
+	size $(O)/size.o
+
+clean:
+	rm -rf build
+
+.PHONY: all check sanitize golden-update dist-check size clean
