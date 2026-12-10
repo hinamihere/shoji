@@ -240,6 +240,9 @@ SJ_API void    sj_push_key         (sj_ctx *ui, int key, int mods,
                                     int state); /* 0 up, 1 down, 2 repeat */
 SJ_API void    sj_push_text        (sj_ctx *ui, const char *utf8, int len); /* typed */
 SJ_API void    sj_push_paste       (sj_ctx *ui, const char *utf8, int len);
+SJ_API void    sj_push_preedit     (sj_ctx *ui, const char *utf8, int len, int caret);
+                                    /* IME composition shown at the caret, not yet text;
+                                       kept until the next call; len 0 ends it */
 SJ_API void    sj_push_focus       (sj_ctx *ui, int focused);
 SJ_API void    sj_push_close       (sj_ctx *ui);
 SJ_API void    sj_push_wake        (sj_ctx *ui);

@@ -267,6 +267,8 @@ typedef struct sj__edit {
     uint16_t paste_node;
     uint32_t blink_next, blink_stop;  /* ms; blink_next 0 = no timer */
     sj_rect  ime_rect;
+    const char *pre;                  /* IME composition, owned by the backend */
+    uint16_t pre_len, pre_caret;      /* bytes */
 #if SJ_UNDO_BYTES
     uint8_t      nrec, cur;           /* records below cur are undoable */
     uint16_t     used;

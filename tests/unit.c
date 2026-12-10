@@ -792,6 +792,34 @@ static void test_compiled_out(void)
     CHECK(sj_error(ui) != NULL);
 }
 
+static void test_preedit(void)
+{
+    char buf[32] = "ab";
+    sj_ctx *ui = t_open_edit(buf, sizeof buf);
+    unsigned n = ui->ed.node;
+    sj_rect r = sj_get_rect(ui, ID_NAME);
+    uint32_t before[400];
+    int k, changed = 0;
+    CHECK(n != SJ__NONE);
+    sj_frame(ui);
+    for (k = 0; k < r.w && k < 400; k++) before[k] = T.px[(r.y + r.h / 2) * T.w + r.x + k];
+    sj_push_preedit(ui, "\xE3\x81\x8B\xE3\x81\x84", 6, 3);   /* かい, caret after か */
+    CHECK_EQ(ui->ed.pre_caret, 3);
+    sj_frame(ui);
+    for (k = 0; k < r.w && k < 400; k++) changed += before[k] != T.px[(r.y + r.h / 2) * T.w + r.x + k];
+    CHECK(changed > 0);                          /* drawn, but not in the buffer */
+    CHECK(!strcmp(buf, "ab"));
+    sj_push_preedit(ui, "x", 1, 7);              /* the caret is clamped */
+    CHECK_EQ(ui->ed.pre_caret, 1);
+    sj_push_preedit(ui, NULL, 0, 0);
+    sj_push_text(ui, "\xE4\xBC\x9A", 3);         /* the commit is ordinary text */
+    CHECK(!strcmp(buf, "ab\xE4\xBC\x9A"));
+    sj_push_preedit(ui, "y", 1, 1);
+    sj_focus(ui, 0);                             /* leaving the field drops it */
+    CHECK_EQ(ui->ed.pre_len, 0);
+    sj_frame(ui);
+}
+
 int main(void)
 {
     test_init();
@@ -819,6 +847,7 @@ int main(void)
     test_tabs_and_scroll();
     test_image_and_styles();
     test_compiled_out();
+    test_preedit();
     printf("unit: %d checks, %d failed\n", t_checks, t_fails);
     return t_fails != 0;
 }

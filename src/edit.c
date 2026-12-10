@@ -147,7 +147,9 @@ static void sj__edit_rescroll(sj_ctx *c, const sj__ebuf *b)
     sj__edit *e = &c->ed;
     int W = sj__field_inner(c, e->node).w, cw = sj__zoom(c), s = e->scroll;
     int fp = sj__fpx(c, sj__style_of(c, e->node));
-    int cx = sj__text_width(c, fp, b->s, e->cursor), tw = sj__text_width(c, fp, b->s, b->len);
+    int pw = sj__text_width(c, fp, e->pre, e->pre_len);
+    int cx = sj__text_width(c, fp, b->s, e->cursor) + sj__text_width(c, fp, e->pre, e->pre_caret);
+    int tw = sj__text_width(c, fp, b->s, b->len) + pw;
     int m = SJ__MIN(W / 4, 2 * sj__text_width(c, fp, "n", 1));
     if (cx - s < 0) s = SJ__MAX(0, cx - m);
     if (cx - s > W - cw) s = cx - W + cw + m;
@@ -321,6 +323,7 @@ static void sj__edit_focus(sj_ctx *c, uint16_t from, uint16_t to, int keyboard)
     if (from != SJ__NONE && from == e->node) {
         e->node = SJ__NONE;
         e->scroll = 0;
+        e->pre_len = 0;
         sj__undo_clear(e);
         if (e->ime_on) sj__ime(c, 0, e->ime_rect);
     }
@@ -470,6 +473,20 @@ static void sj__edit_draw(sj_ctx *c, unsigned i, sj_rect in, uint32_t fg)
         k.y = sj__c16(r.y + (r.h - k.h) / 2);
         sj__dl_rect(c, sj__intersect(k, in), sj__mix(s->bg, s->accent, 72));
     }
+    if (e->pre_len) {                     /* before | composition, underlined | after */
+        int cx = x0 + sj__text_width(c, fp, b.s, e->cursor), pw = sj__text_width(c, fp, e->pre, e->pre_len);
+        sj_rect u;
+        if (e->cursor) sj__draw_line(c, in, fp, x0, fg, b.s, e->cursor);
+        sj__draw_line(c, in, fp, cx, fg, e->pre, e->pre_len);
+        if (b.len > e->cursor) sj__draw_line(c, in, fp, cx + pw, fg, b.s + e->cursor, b.len - e->cursor);
+        k = sj__edit_caret(c, &b);
+        u.x = sj__c16(cx); u.w = sj__c16(pw); u.h = k.w;
+        u.y = sj__c16(k.y + k.h - k.w);
+        sj__dl_rect(c, sj__intersect(u, in), fg);
+        k.x = sj__c16(k.x + sj__text_width(c, fp, e->pre, e->pre_caret));
+        if (c->win_active) sj__dl_rect(c, k, fg);
+        return;
+    }
     if (b.len) sj__draw_line(c, in, fp, x0, fg, b.s, b.len);
     if (a == z && e->caret_on && c->win_active) sj__dl_rect(c, sj__edit_caret(c, &b), fg);
 }
@@ -542,6 +559,19 @@ void sj_push_text(sj_ctx *c, const char *utf8, int len)
     if (c) sj__edit_insert(c, utf8, len, SJ__R_TYPE);
 }
 
+void sj_push_preedit(sj_ctx *c, const char *utf8, int len, int caret)
+{
+    sj__edit *e;
+    if (!c) return;
+    e = &c->ed;
+    if (!utf8 || len <= 0 || e->node == SJ__NONE) len = 0;
+    if (!len && !e->pre_len) return;
+    e->pre = utf8;
+    e->pre_len = (uint16_t)SJ__MIN(len, 0xFFFF);
+    e->pre_caret = (uint16_t)(len ? sj__u8_fix(utf8, len, SJ__MAX(0, SJ__MIN(caret, len))) : 0);
+    if (e->node != SJ__NONE) sj__mark(c, e->node, SJ__D_PAINT);
+}
+
 void sj_push_paste(sj_ctx *c, const char *utf8, int len)
 {
     if (!c || c->ed.paste_node != c->ed.node) return;
@@ -560,5 +590,9 @@ static void sj__edit_wake(sj_ctx *c) { (void)c; }
 static int32_t sj__edit_frame(sj_ctx *c) { (void)c; return -1; }
 void sj_push_text(sj_ctx *c, const char *utf8, int len) { (void)c; (void)utf8; (void)len; }
 void sj_push_paste(sj_ctx *c, const char *utf8, int len) { (void)c; (void)utf8; (void)len; }
+void sj_push_preedit(sj_ctx *c, const char *utf8, int len, int caret)
+{
+    (void)c; (void)utf8; (void)len; (void)caret;
+}
 
 #endif
