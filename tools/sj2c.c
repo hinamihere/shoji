@@ -5,7 +5,11 @@
  * The header has an enum of the IDs (sorted by name) and the static layout
  * <prefix>_layout. Include it after shoji.h.
  * Exit: 0 ok, 1 error in the .sj file (file:line:col: error: ...), 2 usage or I/O.
+ *
+ * With SJ2C_NO_MAIN this file is a parser for other tools (sjview): set
+ * sj2c_on_error, call sj2c_parse, read the arrays below.
  */
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +50,8 @@ static int kind_style[SJ_K_COUNT];            /* 1 + ustyles index of `style <ki
 static sj_style_desc out_styles[MAX_STYLES];  /* per node combination, emitted */
 static int n_out;
 
+static jmp_buf *sj2c_on_error;                /* set: errors jump here instead of exiting */
+
 static void fail(int l, int c, const char *fmt, ...)
 {
     va_list ap;
@@ -54,6 +60,7 @@ static void fail(int l, int c, const char *fmt, ...)
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fputc('\n', stderr);
+    if (sj2c_on_error) longjmp(*sj2c_on_error, 1);
     exit(1);
 }
 #define FAIL(...) fail(tok.line, tok.col, __VA_ARGS__)
@@ -797,6 +804,13 @@ static void children(int i, int depth)
 static void parse(void)
 {
     int windows = 0;
+    n_nodes = n_args = n_ustyles = n_out = 0;
+    strings_len = 0;
+    pos = src_len >= 3 && !memcmp(src, "\xEF\xBB\xBF", 3) ? 3 : 0;
+    line = col = 1;
+    memset(kind_style, 0, sizeof kind_style);
+    memset(id_names, 0, sizeof id_names);
+    if (!utf8_valid((const unsigned char *)src, src_len)) fail(1, 1, "the file is not valid UTF-8");
     next();
     if (is("shoji")) {
         next();
@@ -844,6 +858,8 @@ static void parse(void)
 }
 
 /* ---- output ------------------------------------------------------------------------ */
+
+#ifndef SJ2C_NO_MAIN
 
 static void put_flags(FILE *f, unsigned fl)
 {
@@ -949,6 +965,22 @@ static void emit(FILE *f, const char *prefix, const char *name)
     else fputs("    NULL, 0\n};\n\n#endif\n", f);
 }
 
+#endif
+
+/* Parses text of len bytes, named name in errors: 1 ok, 0 error (printed to stderr). */
+static int sj2c_parse(const char *name, const char *text, long len)
+{
+    jmp_buf jb;
+    path = name;
+    src = text;
+    src_len = len;
+    sj2c_on_error = &jb;
+    if (setjmp(jb)) { sj2c_on_error = NULL; return 0; }
+    parse();
+    sj2c_on_error = NULL;
+    return 1;
+}
+
 static char *read_file(const char *p, long *len)
 {
     FILE *f = fopen(p, "rb");
@@ -963,6 +995,7 @@ static char *read_file(const char *p, long *len)
     return buf;
 }
 
+#ifndef SJ2C_NO_MAIN
 static int usage(void)
 {
     fputs("usage: sj2c [-o out.h] [--prefix name] [--check] file.sj\n", stderr);
@@ -971,7 +1004,9 @@ static int usage(void)
 
 int main(int argc, char **argv)
 {
-    const char *out = NULL, *base;
+    const char *out = NULL, *base, *file = NULL;
+    char *text;
+    long len;
     char prefix[64], outbuf[1024];
     int k, check = 0, explicit_prefix = 0;
     FILE *f;
@@ -982,15 +1017,14 @@ int main(int argc, char **argv)
             explicit_prefix = 1;
         }
         else if (!strcmp(argv[k], "--check")) check = 1;
-        else if (argv[k][0] == '-' || path) return usage();
-        else path = argv[k];
+        else if (argv[k][0] == '-' || file) return usage();
+        else file = argv[k];
     }
-    if (!path) return usage();
-    src = read_file(path, &src_len);
-    if (!src) { fprintf(stderr, "sj2c: cannot read %s\n", path); return 2; }
-    if (src_len >= 3 && !memcmp(src, "\xEF\xBB\xBF", 3)) pos = 3;
-    if (!utf8_valid((const unsigned char *)src, src_len)) fail(1, 1, "the file is not valid UTF-8");
-    parse();
+    if (!file) return usage();
+    path = file;
+    text = read_file(path, &len);
+    if (!text) { fprintf(stderr, "sj2c: cannot read %s\n", path); return 2; }
+    if (!sj2c_parse(path, text, len)) return 1;
     if (check) return 0;
 
     base = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
@@ -1009,3 +1043,4 @@ int main(int argc, char **argv)
     if (f != stdout && fclose(f)) { fprintf(stderr, "sj2c: cannot write %s\n", out); return 2; }
     return 0;
 }
+#endif

@@ -63,7 +63,11 @@ GUILIBS = -lX11 -lXext -lfontconfig -lm
 GUIDEPS = backends/shoji_x11.h
 endif
 
-examples: $(O)/settings $(O)/gallery
+examples: $(O)/settings $(O)/gallery $(O)/sjview
+
+$(O)/sjview: tools/sjview.c tools/sj2c.c shoji.h $(GUIDEPS) backends/shoji_tt.h
+	@mkdir -p $(O)
+	$(CC) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $(CFLAGS_EXTRA) -I. -Ibackends -o $@ tools/sjview.c $(GUILIBS) -lpthread
 
 $(O)/settings: examples/settings.c shoji.h $(GUIDEPS) backends/shoji_tt.h $(O)/settings.sj.h
 	@mkdir -p $(O)
