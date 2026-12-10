@@ -44,6 +44,10 @@ check: $(O)/lib.o $(O)/lib-min.o $(TESTS) $(O)/sj2c
 	$(O)/unit
 	$(O)/golden
 	tests/sj2c.sh $(O)/sj2c
+	tools/embedded.sh "$(CC)" $(O)
+
+idle: $(O)/settings
+	tests/idle.sh $(O)/settings
 
 sanitize:
 	$(MAKE) O=build/san CFLAGS="-O1 -g $(SAN)" check
@@ -83,4 +87,4 @@ size: shoji.h
 clean:
 	rm -rf build
 
-.PHONY: all check sanitize golden-update dist-check size clean examples
+.PHONY: all check idle sanitize golden-update dist-check size clean examples
