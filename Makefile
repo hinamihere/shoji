@@ -55,17 +55,23 @@ golden-update: $(O)/golden
 dist-check:
 	tools/amalgamate.sh src | cmp -s - shoji.h || { echo "shoji.h is stale: run make"; exit 1; }
 
-X11LIBS = -lX11 -lXext -lfontconfig -lm
+ifeq ($(shell uname),Darwin)
+GUILIBS = -framework Cocoa -framework CoreText
+GUIDEPS = backends/shoji_cocoa.h
+else
+GUILIBS = -lX11 -lXext -lfontconfig -lm
+GUIDEPS = backends/shoji_x11.h
+endif
 
 examples: $(O)/settings $(O)/gallery
 
-$(O)/settings: examples/settings.c shoji.h backends/shoji_x11.h $(O)/settings.sj.h
+$(O)/settings: examples/settings.c shoji.h $(GUIDEPS) backends/shoji_tt.h $(O)/settings.sj.h
 	@mkdir -p $(O)
-	$(CC) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $(CFLAGS_EXTRA) -I. -Ibackends -I$(O) -o $@ examples/settings.c $(X11LIBS)
+	$(CC) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $(CFLAGS_EXTRA) -I. -Ibackends -I$(O) -o $@ examples/settings.c $(GUILIBS)
 
-$(O)/gallery: examples/gallery.c shoji.h backends/shoji_x11.h $(O)/gallery.sj.h
+$(O)/gallery: examples/gallery.c shoji.h $(GUIDEPS) backends/shoji_tt.h $(O)/gallery.sj.h
 	@mkdir -p $(O)
-	$(CC) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $(CFLAGS_EXTRA) -I. -Ibackends -I$(O) -o $@ examples/gallery.c $(X11LIBS)
+	$(CC) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $(CFLAGS_EXTRA) -I. -Ibackends -I$(O) -o $@ examples/gallery.c $(GUILIBS)
 
 size: shoji.h
 	tools/size.sh "$(CC)" $(O)

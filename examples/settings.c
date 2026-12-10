@@ -2,8 +2,13 @@
    sj2c from settings.sj (make does it). */
 #define SHOJI_IMPLEMENTATION
 #define SHOJI_X11_IMPLEMENTATION
+#define SHOJI_COCOA_IMPLEMENTATION
 #include "shoji.h"
+#ifdef __APPLE__
+#include "shoji_cocoa.h"
+#else
 #include "shoji_x11.h"
+#endif
 #include "settings.sj.h"
 #include <stdio.h>
 
