@@ -36,7 +36,45 @@ static const sj__theme sj__washi = {
     }
 };
 
+#define SJ__INK_D    0xFFE3E3E6u
+#define SJ__ACCENT_D 0xFF4F7FC4u
+
+/* "sumi": ink stone, the same indigo, lighter */
+static const sj__theme sj__sumi = {
+    0xFF1B1B1Fu, SJ__INK_D, 0xFF9A9AA3u, 0xFF6E6E77u, 0xFF26262Bu, 0x996F9BDBu, 0xFF5E5E66u, 0xFF2A2A2Fu,
+    0x80000000u,
+    2, 1, 16, 6, 16, 4,
+    72, 24, 44, 20,
+    160,
+    {
+        /*   bg           hover press fg         border       accent        accent_fg  size px py r bw */
+        { 0x00000000u,  0, 0, SJ__INK_D, 0,           SJ__ACCENT_D, SJ__WHITE, 14, 0, 6, 0, 0, 0, 0, 0 },
+        { 0xFF2C2C32u,  0, 0, SJ__INK_D, 0xFF3E3E47u, SJ__ACCENT_D, SJ__WHITE, 14, 12, 6, 5, 1, 0, 0, 0 },
+        { 0xFF222227u,  0, 0, SJ__INK_D, 0xFF4C4C56u, SJ__ACCENT_D, SJ__WHITE, 14, 0, 6, 4, 1, 0, 0, 0 },
+        { 0xFF3A3A42u,  0, 0, SJ__INK_D, 0xFF4C4C56u, SJ__ACCENT_D, SJ__WHITE, 14, 0, 6, 2, 1, 0, 0, 0 },
+        { 0xFF202025u,  0, 0, SJ__INK_D, 0xFF3E3E47u, SJ__ACCENT_D, SJ__WHITE, 14, 8, 6, 5, 1, 0, 0, 0 },
+        { 0xFF202025u,  0, 0, SJ__INK_D, 0xFF3E3E47u, SJ__ACCENT_D, SJ__WHITE, 14, 8, 0, 5, 1, 0, 0, 0 },
+    },
+    {
+        { 0, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+        { SJ__SF_BG | SJ__SF_FG | SJ__SF_BORDER,
+          { SJ__ACCENT_D, 0, 0, SJ__WHITE, SJ__ACCENT_D, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+        { SJ__SF_BG | SJ__SF_FG | SJ__SF_BORDER,
+          { 0xFFC2413Au, 0, 0, SJ__WHITE, 0xFFC2413Au, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+        { SJ__SF_BG | SJ__SF_BORDER_W,
+          { 0x00000000u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+        { SJ__SF_FG,
+          { 0, 0, 0, 0xFF9A9AA3u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+        { SJ__SF_FONT_SIZE,
+          { 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0 } },
+    }
+};
+
 static const sj__theme *sj__theme_default(void) { return &sj__washi; }
+static const sj__theme *sj__theme_for(const sj_node_desc *window)
+{
+    return (window->flags & SJ_F_DARK) ? &sj__sumi : &sj__washi;
+}
 
 static unsigned sj__traits(unsigned kind)
 {

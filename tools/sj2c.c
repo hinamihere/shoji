@@ -43,7 +43,7 @@ static char strings[1 << 20];
 static long strings_len;
 
 #define MAX_STYLES (255 - SJ_STYLE_COUNT)
-typedef struct ustyle { char name[64]; sj_style_desc d; } ustyle;
+typedef struct ustyle { char name[64]; sj_style_desc d; int line, col, used; } ustyle;
 static ustyle ustyles[MAX_STYLES];            /* as defined, base chains applied */
 static int n_ustyles;
 static int kind_style[SJ_K_COUNT];            /* 1 + ustyles index of `style <kind>`, or 0 */
@@ -261,7 +261,7 @@ static const char *const keywords[] = {
     "stretch", "checked", "group", "value", "step", "password", "placeholder", "maxlen",
     "chars", "rows", "default", "cancel", "noresize", "disabled", "notab", "x", "y", "both",
     "radios", "horizontal", "bg", "fg", "accent", "border", "radius", "fontsize", "inset", "hover",
-    "pressed", "font", "focus", "dialog", NULL
+    "pressed", "font", "focus", "dialog", "theme", NULL
 };
 
 static int is_keyword(const char *s)
@@ -447,6 +447,7 @@ static int property(int i, props *p)
         if (tok.type != T_IDENT || !(p->style = find_style(tok.text)))
             FAIL("unknown style %s (define it above, or built in: primary, danger, flat, muted, title)",
                  describe());
+        if (p->style < 0) ustyles[-p->style - 1].used = 1;
         next();
     } else if (box && is("padding")) {
         int v[4], n = 0;
@@ -471,6 +472,12 @@ static int property(int i, props *p)
         next();
         if (is("start") || is("center") || is("end") || is("stretch")) cross_v = cross_value();
         d->align = SJ_AL(main_v, cross_v);
+    } else if (kind == SJ_K_WINDOW && is("theme")) {
+        once(p, 1u << 20, "theme");
+        next();
+        if (is("dark")) d->flags |= SJ_F_DARK;
+        else if (!is("light")) FAIL("expected light or dark, got %s", describe());
+        next();
     } else if (kind == SJ_K_WINDOW && is("noresize")) {
         once(p, 1u << 13, "noresize");
         next();
@@ -512,7 +519,7 @@ static void resolve_style(int i, props *p)
     if (!choice && d->kind == SJ_K_BUTTON && (d->flags & SJ_F_DEFAULT)) choice = find_style("primary");
     if (!ks && choice >= 0) { d->style = (uint8_t)choice; return; }
     memset(&s, 0, sizeof s);
-    if (ks) s = ustyles[ks - 1].d;
+    if (ks) { s = ustyles[ks - 1].d; ustyles[ks - 1].used = 1; }
     if (choice > 0) s.base = (uint8_t)choice;
     if (choice < 0) {
         const sj_style_desc *u = &ustyles[-choice - 1].d;
@@ -550,9 +557,9 @@ static unsigned long color(void)
 static void style_def(void)
 {
     static const char *const kinds[] = { "label", "button", "checkbox", "radio", "slider", "textfield",
-                                         "list", "dropdown", "tabs", NULL };
+                                         "list", "dropdown", "tabs", "window", NULL };
     static const int kind_ids[] = { SJ_K_LABEL, SJ_K_BUTTON, SJ_K_CHECKBOX, SJ_K_RADIO, SJ_K_SLIDER,
-                                    SJ_K_TEXTFIELD, SJ_K_LIST, SJ_K_DROPDOWN, SJ_K_TABS };
+                                    SJ_K_TEXTFIELD, SJ_K_LIST, SJ_K_DROPDOWN, SJ_K_TABS, SJ_K_WINDOW };
     ustyle *u;
     int k, b;
     next();
@@ -562,6 +569,8 @@ static void style_def(void)
     u = &ustyles[n_ustyles];
     memset(u, 0, sizeof *u);
     strcpy(u->name, tok.text);
+    u->line = tok.line;
+    u->col = tok.col;
     b = find_style(tok.text);                 /* `style primary` starts from the built-in */
     if (b > 0) u->d.base = (uint8_t)b;
     for (k = 0; kinds[k]; k++)
@@ -572,7 +581,7 @@ static void style_def(void)
         if (tok.type != T_IDENT || !(b = find_style(tok.text)))
             FAIL("unknown base style %s", describe());
         if (b > 0) u->d.base = (uint8_t)b;
-        else u->d = ustyles[-b - 1].d;
+        else { u->d = ustyles[-b - 1].d; ustyles[-b - 1].used = 1; }
         next();
     }
     expect(T_LBRACE, "'{'");
@@ -624,6 +633,8 @@ static void style_def(void)
         }
         next();
     }
+    if (!strcmp(u->name, "window") && (u->d.set & ~SJ_S_BG))
+        fail(u->line, u->col, "only bg applies to the window (for dark colors: window { theme dark })");
     n_ustyles++;
 }
 
@@ -673,7 +684,7 @@ static int is_property(const char *s)
     static const char *const names[] = { "size", "width", "height", "min", "max", "grow", "self",
         "hidden", "disabled", "notab", "style", "padding", "gap", "align", "noresize", "default",
         "cancel", "checked", "placeholder", "step", "value", "rows", "x", "y", "both", "horizontal",
-        "maxlen", "chars", "password", NULL };
+        "maxlen", "chars", "password", "theme", NULL };
     int k;
     if (tok.type != T_IDENT) return 0;
     for (k = 0; names[k]; k++) if (!strcmp(s, names[k])) return 1;
@@ -874,6 +885,13 @@ static void parse(void)
         }
     }
     if (!windows) fail(line, col, "no window in the file");
+    if (!sj2c_quiet) {
+        int k;
+        for (k = 0; k < n_ustyles; k++)
+            if (!ustyles[k].used)
+                fprintf(stderr, "%s:%d:%d: warning: style %s is never used\n", path, ustyles[k].line,
+                        ustyles[k].col, ustyles[k].name);
+    }
 }
 
 /* ---- output ------------------------------------------------------------------------ */
@@ -888,7 +906,7 @@ static void put_flags(FILE *f, unsigned fl)
         { SJ_F_DEFAULT, "SJ_F_DEFAULT" }, { SJ_F_CANCEL, "SJ_F_CANCEL" },
         { SJ_F_NOTAB, "SJ_F_NOTAB" }, { SJ_F_NORESIZE, "SJ_F_NORESIZE" },
         { SJ_F_SCROLL_X, "SJ_F_SCROLL_X" }, { SJ_F_SCROLL_Y, "SJ_F_SCROLL_Y" }, { SJ_F_ROW, "SJ_F_ROW" },
-        { SJ_F_PASSWORD, "SJ_F_PASSWORD" },
+        { SJ_F_PASSWORD, "SJ_F_PASSWORD" }, { SJ_F_DARK, "SJ_F_DARK" },
     };
     const char *sep = "";
     unsigned k;

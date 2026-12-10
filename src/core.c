@@ -550,6 +550,7 @@ int sj_load_static(sj_ctx *c, const sj_layout_static *L)
     c->desc = L->nodes; c->args = L->args; c->n_args = L->n_args;
     c->strings = L->strings ? L->strings : ""; c->strings_size = L->strings_size;
     c->user_styles = L->styles; c->n_user_styles = L->n_styles;
+    c->theme = sj__theme_for(&L->nodes[0]);
     memset(c->styles, 0, sizeof c->styles);       /* resolved styles may name the old ones */
     c->popup = SJ__NONE;
     c->idmap_mask = cap - 1;

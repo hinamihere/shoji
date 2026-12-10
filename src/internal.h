@@ -348,6 +348,7 @@ struct sj_ctx {
 #define SJ__MAX(a, b) ((a) > (b) ? (a) : (b))
 
 static const sj__theme *sj__theme_default(void);
+static const sj__theme *sj__theme_for(const sj_node_desc *window);
 
 static int16_t  sj__c16(int v);
 static int      sj__px(const sj_ctx *c, int logical);

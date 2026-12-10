@@ -145,7 +145,11 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
     unsigned vs;
     int len, fp;
     const char *t;
-    if (c->desc[i].kind == SJ_K_WINDOW) { sj__dl_rect(c, r, th->window_bg); return; }
+    if (c->desc[i].kind == SJ_K_WINDOW) {
+        uint32_t bg = c->desc[i].style ? sj__style_of(c, i)->bg : 0;
+        sj__dl_rect(c, r, (bg >> 24) ? bg : th->window_bg);
+        return;
+    }
 #ifndef SJ_NO_DIALOG
     if (c->desc[i].kind == SJ_K_DIALOG) { sj__dialog_draw(c, i); return; }
 #endif

@@ -167,6 +167,7 @@ enum { SJ_A_DEFAULT, SJ_A_START, SJ_A_CENTER, SJ_A_END, SJ_A_STRETCH, SJ_A_BETWE
 #define SJ_F_SCROLL_Y 0x1000u  /* scroll: vertical            */
 #define SJ_F_ROW      0x2000u  /* radio group: side by side   */
 #define SJ_F_PASSWORD 0x4000u  /* text field: shows discs     */
+#define SJ_F_DARK     0x8000u  /* window: the dark theme      */
 
 #define SJ_AUTO (-1)
 #define SJ_FILL (-2)

@@ -346,6 +346,30 @@ static void test_select(void)
     EXPECT_NONE(ui);
 }
 
+static void test_dark(void)
+{
+    static const sj_node_desc nodes[] = {
+        { SJ_K_WINDOW, 0, 0, 0, SJ_F_DARK, 2, 0xFFFF, 0xFFFF, 0,  100, 50, {0, 0, 0, 0}, 0, 0, 0 },
+        { SJ_K_BUTTON, 0, 0, 0, 0,         2, 0,      0xFFFF, 11, -1, -1, {0, 0, 0, 0}, 0, 0, 0 },
+    };
+    static const sj_layout_static L = { SJ_FORMAT_VERSION, 2, 0, nodes, NULL, "", 1, NULL, 0 };
+    static const sj_style_desc st = { 0, 0, 0, 0, 0, 0, SJ_S_BG, 0xFF102030u, 0, 0, 0, 0, 0 };
+    static sj_node_desc styled[2];
+    static sj_layout_static S;
+    t_open(&T, &L, 100, 50, 256);
+    CHECK_EQ(T.px[100 * 49 + 99], 0x1B1B1Fu);
+    t_open(&T, &settings_layout, 400, 300, 256);  /* and back */
+    CHECK_EQ(T.px[400 * 299 + 399], 0xF7F6F3u);
+    memcpy(styled, nodes, sizeof nodes);
+    styled[0].style = SJ_STYLE_COUNT;              /* style window { bg } */
+    S = L;
+    S.nodes = styled;
+    S.styles = &st;
+    S.n_styles = 1;
+    t_open(&T, &S, 100, 50, 256);
+    CHECK_EQ(T.px[100 * 49 + 99], 0x102030u);
+}
+
 static void test_double_click(void)
 {
     sj_ctx *ui = t_open(&T, &settings_layout, 400, 300, 256);
@@ -1010,6 +1034,7 @@ int main(void)
     test_punctuation();
     test_layout_event();
     test_select();
+    test_dark();
     test_double_click();
     test_loop();
     test_idle_frame_does_nothing();

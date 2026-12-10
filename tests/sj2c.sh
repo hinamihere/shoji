@@ -59,6 +59,18 @@ expect_error 'window {} window {}'                    '1:11: error: only one win
 expect_error 'window { label "a"'                     '2:1: error: missing'
 expect_error 'shoji 2 window {}'                      '1:1: error: unknown format version'
 expect_error '// only a comment'                      '2:1: error: no window in the file'
+expect_error 'style window { fg #fff } window {}'     '1:7: error: only bg applies to the window'
+expect_error 'window { theme blue }'                  "1:16: error: expected light or dark, got 'blue'"
+
+# a style nothing uses is a warning
+checks=$((checks + 1))
+printf 'style a {} style b : a {} style button {} window { label "x" style b }\n' > "$dir/w.sj"
+if "$sj2c" --check "$dir/w.sj" 2> "$dir/err"; then
+    [ "$(cat "$dir/err")" = "$dir/w.sj:1:33: warning: style button is never used" ] ||
+        { echo "sj2c: warnings: $(cat "$dir/err")"; fails=$((fails + 1)); }
+else
+    echo "sj2c: a warning failed the build"; fails=$((fails + 1))
+fi
 
 # every supported feature, compiled as C
 checks=$((checks + 1))
@@ -69,8 +81,9 @@ style button { radius 2 inset 4 10 }
 style warn : danger { bg #c33 fg #ffffffee border #000 2 hover { bg #d44 } pressed { bg #a22 } }
 style big : warn { fontsize 20 accent #0af }
 style primary { radius 9 }
+style window { bg #101014 }
 window "All \u{2014} \"features\"" {
-    size 320 fill  noresize  padding 4 8  gap 2  align between stretch
+    size 320 fill  noresize  theme dark  padding 4 8  gap 2  align between stretch
     row ROW_1 grow 2 {
         padding 1 2 3 4
         label "x" min 10 20 max 0 40 self center hidden
@@ -94,13 +107,15 @@ window "All \u{2014} \"features\"" {
     button B_3 "Warn" style warn
 }
 SJ
-if "$sj2c" -o "$dir/all.sj.h" "$dir/all.sj" &&
+if "$sj2c" -o "$dir/all.sj.h" "$dir/all.sj" 2> "$dir/err" && [ ! -s "$dir/err" ] &&
    printf '#include "shoji.h"\n#include "all.sj.h"\nconst void *p = &all_layout;\n' > "$dir/use.c" &&
    ${CC:-cc} -std=c99 -pedantic -Wall -Werror -I. -I"$dir" -fsyntax-only "$dir/use.c"; then
     grep -qF '{-10, 10, 2, 4}' "$dir/all.sj.h" 2>/dev/null || grep -qF '10, 20, 0, 40, -10, 10, 2, 4' "$dir/all.sj.h" ||
         { echo "sj2c: unexpected args in all.sj.h"; fails=$((fails + 1)); }
     grep -qF 'all_styles, ' "$dir/all.sj.h" ||
         { echo "sj2c: no styles in all.sj.h"; fails=$((fails + 1)); }
+    grep -qF 'SJ_F_DARK' "$dir/all.sj.h" ||
+        { echo "sj2c: no SJ_F_DARK in all.sj.h"; fails=$((fails + 1)); }
 else
     echo "sj2c: all.sj did not compile"; fails=$((fails + 1))
 fi

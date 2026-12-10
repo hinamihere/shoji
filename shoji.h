@@ -167,6 +167,7 @@ enum { SJ_A_DEFAULT, SJ_A_START, SJ_A_CENTER, SJ_A_END, SJ_A_STRETCH, SJ_A_BETWE
 #define SJ_F_SCROLL_Y 0x1000u  /* scroll: vertical            */
 #define SJ_F_ROW      0x2000u  /* radio group: side by side   */
 #define SJ_F_PASSWORD 0x4000u  /* text field: shows discs     */
+#define SJ_F_DARK     0x8000u  /* window: the dark theme      */
 
 #define SJ_AUTO (-1)
 #define SJ_FILL (-2)
@@ -649,6 +650,7 @@ struct sj_ctx {
 #define SJ__MAX(a, b) ((a) > (b) ? (a) : (b))
 
 static const sj__theme *sj__theme_default(void);
+static const sj__theme *sj__theme_for(const sj_node_desc *window);
 
 static int16_t  sj__c16(int v);
 static int      sj__px(const sj_ctx *c, int logical);
@@ -1726,6 +1728,7 @@ int sj_load_static(sj_ctx *c, const sj_layout_static *L)
     c->desc = L->nodes; c->args = L->args; c->n_args = L->n_args;
     c->strings = L->strings ? L->strings : ""; c->strings_size = L->strings_size;
     c->user_styles = L->styles; c->n_user_styles = L->n_styles;
+    c->theme = sj__theme_for(&L->nodes[0]);
     memset(c->styles, 0, sizeof c->styles);       /* resolved styles may name the old ones */
     c->popup = SJ__NONE;
     c->idmap_mask = cap - 1;
@@ -3203,7 +3206,45 @@ static const sj__theme sj__washi = {
     }
 };
 
+#define SJ__INK_D    0xFFE3E3E6u
+#define SJ__ACCENT_D 0xFF4F7FC4u
+
+/* "sumi": ink stone, the same indigo, lighter */
+static const sj__theme sj__sumi = {
+    0xFF1B1B1Fu, SJ__INK_D, 0xFF9A9AA3u, 0xFF6E6E77u, 0xFF26262Bu, 0x996F9BDBu, 0xFF5E5E66u, 0xFF2A2A2Fu,
+    0x80000000u,
+    2, 1, 16, 6, 16, 4,
+    72, 24, 44, 20,
+    160,
+    {
+        /*   bg           hover press fg         border       accent        accent_fg  size px py r bw */
+        { 0x00000000u,  0, 0, SJ__INK_D, 0,           SJ__ACCENT_D, SJ__WHITE, 14, 0, 6, 0, 0, 0, 0, 0 },
+        { 0xFF2C2C32u,  0, 0, SJ__INK_D, 0xFF3E3E47u, SJ__ACCENT_D, SJ__WHITE, 14, 12, 6, 5, 1, 0, 0, 0 },
+        { 0xFF222227u,  0, 0, SJ__INK_D, 0xFF4C4C56u, SJ__ACCENT_D, SJ__WHITE, 14, 0, 6, 4, 1, 0, 0, 0 },
+        { 0xFF3A3A42u,  0, 0, SJ__INK_D, 0xFF4C4C56u, SJ__ACCENT_D, SJ__WHITE, 14, 0, 6, 2, 1, 0, 0, 0 },
+        { 0xFF202025u,  0, 0, SJ__INK_D, 0xFF3E3E47u, SJ__ACCENT_D, SJ__WHITE, 14, 8, 6, 5, 1, 0, 0, 0 },
+        { 0xFF202025u,  0, 0, SJ__INK_D, 0xFF3E3E47u, SJ__ACCENT_D, SJ__WHITE, 14, 8, 0, 5, 1, 0, 0, 0 },
+    },
+    {
+        { 0, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+        { SJ__SF_BG | SJ__SF_FG | SJ__SF_BORDER,
+          { SJ__ACCENT_D, 0, 0, SJ__WHITE, SJ__ACCENT_D, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+        { SJ__SF_BG | SJ__SF_FG | SJ__SF_BORDER,
+          { 0xFFC2413Au, 0, 0, SJ__WHITE, 0xFFC2413Au, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+        { SJ__SF_BG | SJ__SF_BORDER_W,
+          { 0x00000000u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+        { SJ__SF_FG,
+          { 0, 0, 0, 0xFF9A9AA3u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
+        { SJ__SF_FONT_SIZE,
+          { 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0 } },
+    }
+};
+
 static const sj__theme *sj__theme_default(void) { return &sj__washi; }
+static const sj__theme *sj__theme_for(const sj_node_desc *window)
+{
+    return (window->flags & SJ_F_DARK) ? &sj__sumi : &sj__washi;
+}
 
 static unsigned sj__traits(unsigned kind)
 {
@@ -4540,7 +4581,11 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
     unsigned vs;
     int len, fp;
     const char *t;
-    if (c->desc[i].kind == SJ_K_WINDOW) { sj__dl_rect(c, r, th->window_bg); return; }
+    if (c->desc[i].kind == SJ_K_WINDOW) {
+        uint32_t bg = c->desc[i].style ? sj__style_of(c, i)->bg : 0;
+        sj__dl_rect(c, r, (bg >> 24) ? bg : th->window_bg);
+        return;
+    }
 #ifndef SJ_NO_DIALOG
     if (c->desc[i].kind == SJ_K_DIALOG) { sj__dialog_draw(c, i); return; }
 #endif
