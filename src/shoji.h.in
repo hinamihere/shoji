@@ -73,7 +73,7 @@ SJ_API void sj_touch    (sj_ctx *ui, int id);     /* "I changed the bound variab
 
 /* acting on a widget */
 SJ_API void sj_set_text(sj_ctx *ui, int id, const char *text); /* id 0: window title */
-SJ_API void sj_set_image(sj_ctx *ui, int id, const sj_image *img); /* kept, not copied */
+SJ_API void sj_set_image(sj_ctx *ui, int id, const sj_image *img); /* kept, not copied; clicks */
 SJ_API void sj_show    (sj_ctx *ui, int id, int on); /* also opens and closes dialogs */
 SJ_API void sj_enable  (sj_ctx *ui, int id, int on);
 SJ_API void sj_focus   (sj_ctx *ui, int id);      /* 0 clears the focus           */

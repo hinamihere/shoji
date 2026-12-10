@@ -93,7 +93,7 @@ static unsigned sj__traits(unsigned kind)
         SJ__T_FOCUS | SJ__T_HOVER | SJ__T_CAPTURE | SJ__T_INT,            /* dropdown */
         SJ__T_CONTAINER | SJ__T_FOCUS | SJ__T_HOVER | SJ__T_CAPTURE | SJ__T_INT, /* tabs */
         SJ__T_CONTAINER,                                                  /* tab */
-        0,                                                                /* image */
+        SJ__T_CAPTURE,                                                    /* image: clicks */
         SJ__T_CONTAINER,                                                  /* dialog */
     };
     return kind < SJ_K_COUNT ? t[kind] : 0;

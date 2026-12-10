@@ -449,6 +449,7 @@ static void sj__w_release(sj_ctx *c, unsigned i, int inside)
 {
     switch (c->desc[i].kind) {
     case SJ_K_BUTTON:
+    case SJ_K_IMAGE:
         if (inside) sj__emit_from(c, i, SJ_CLICK, c->clicks);
         break;
     case SJ_K_CHECKBOX:

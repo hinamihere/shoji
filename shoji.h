@@ -73,7 +73,7 @@ SJ_API void sj_touch    (sj_ctx *ui, int id);     /* "I changed the bound variab
 
 /* acting on a widget */
 SJ_API void sj_set_text(sj_ctx *ui, int id, const char *text); /* id 0: window title */
-SJ_API void sj_set_image(sj_ctx *ui, int id, const sj_image *img); /* kept, not copied */
+SJ_API void sj_set_image(sj_ctx *ui, int id, const sj_image *img); /* kept, not copied; clicks */
 SJ_API void sj_show    (sj_ctx *ui, int id, int on); /* also opens and closes dialogs */
 SJ_API void sj_enable  (sj_ctx *ui, int id, int on);
 SJ_API void sj_focus   (sj_ctx *ui, int id);      /* 0 clears the focus           */
@@ -3263,7 +3263,7 @@ static unsigned sj__traits(unsigned kind)
         SJ__T_FOCUS | SJ__T_HOVER | SJ__T_CAPTURE | SJ__T_INT,            /* dropdown */
         SJ__T_CONTAINER | SJ__T_FOCUS | SJ__T_HOVER | SJ__T_CAPTURE | SJ__T_INT, /* tabs */
         SJ__T_CONTAINER,                                                  /* tab */
-        0,                                                                /* image */
+        SJ__T_CAPTURE,                                                    /* image: clicks */
         SJ__T_CONTAINER,                                                  /* dialog */
     };
     return kind < SJ_K_COUNT ? t[kind] : 0;
@@ -4885,6 +4885,7 @@ static void sj__w_release(sj_ctx *c, unsigned i, int inside)
 {
     switch (c->desc[i].kind) {
     case SJ_K_BUTTON:
+    case SJ_K_IMAGE:
         if (inside) sj__emit_from(c, i, SJ_CLICK, c->clicks);
         break;
     case SJ_K_CHECKBOX:

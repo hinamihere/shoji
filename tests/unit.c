@@ -831,6 +831,7 @@ static void test_image_and_styles(void)
     static const sj_image img = { 2, 2, 2, px };
     sj_ctx *ui = t_open(&T, &gallery_layout, 560, 420, 256);
     sj_rect r;
+    sj_event ev;
     const sj__style *s;
     sj_bind_int(ui, PAGES, NULL);
     sj_focus(ui, PAGES);
@@ -840,6 +841,15 @@ static void test_image_and_styles(void)
     r = sj_get_rect(ui, PICTURE);
     CHECK(r.w > 0 && r.h > 0);
     CHECK_EQ(T.px[(r.y + r.h / 2) * 560 + r.x + r.w / 2] & 0xFFFFFF, 0xFF0000);
+    while (sj_poll(ui, &ev)) {}
+    t_click(ui, PICTURE);                        /* images take clicks, and double clicks */
+    t_click_at(ui, r.x + r.w / 2, r.y + r.h / 2);
+    EXPECT(ui, SJ_CLICK, PICTURE, 1);
+    EXPECT(ui, SJ_CLICK, PICTURE, 1);
+    t_clock += 100;
+    sj_push_mouse_button(ui, (int16_t)(r.x + r.w / 2), (int16_t)(r.y + r.h / 2), SJ_BUTTON_LEFT, 1, 0);
+    sj_push_mouse_button(ui, (int16_t)(r.x + r.w / 2), (int16_t)(r.y + r.h / 2), SJ_BUTTON_LEFT, 0, 0);
+    EXPECT(ui, SJ_CLICK, PICTURE, 2);
     sj_set_image(ui, PICTURE, NULL);
     sj_frame(ui);
     CHECK(T.px[(r.y + r.h / 2) * 560 + r.x + r.w / 2] != 0xFF0000);
