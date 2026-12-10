@@ -46,6 +46,12 @@ check: $(O)/lib.o $(O)/lib-min.o $(TESTS) $(O)/sj2c
 	tests/sj2c.sh $(O)/sj2c
 	tools/embedded.sh "$(CC)" $(O)
 
+# BENCH_FONT: a .ttf to time TrueType text instead of the bitmap font
+bench: tests/bench.c shoji.h backends/shoji_tt.h $(O)/settings.sj.h $(O)/gallery.sj.h
+	@mkdir -p $(O)
+	$(CC) $(WARN) -O2 -I. -I$(O) -o $(O)/bench tests/bench.c -lm
+	$(O)/bench $(BENCH_FONT)
+
 # FUZZ_RUNS mutated inputs under the sanitizers
 FUZZ_RUNS = 20000
 fuzz: shoji.h tools/sj2c.c tests/fuzz.c
@@ -94,4 +100,4 @@ size: shoji.h
 clean:
 	rm -rf build
 
-.PHONY: all check idle fuzz sanitize golden-update dist-check size clean examples
+.PHONY: all check idle fuzz bench sanitize golden-update dist-check size clean examples

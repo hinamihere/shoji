@@ -99,11 +99,21 @@ static void sj__raster_rect(sj_ctx *c, const sj__cmd *k)
         sj__span(sj__pixel_at(c, r.x, y), r.w, k->c, sj__a256(k->c >> 24));
 }
 
-/* Rounded fill (thick == 0) or a border of thickness thick inside the rect. */
+/* Columns [i0, i1) of row y of the shape at k, clipped to the visible x0..x1. */
+static void sj__fill_cols(sj_ctx *c, const sj__cmd *k, int y, int i0, int i1, int x0, int x1, unsigned a)
+{
+    i0 = SJ__MAX(i0 + k->x, x0);
+    i1 = SJ__MIN(i1 + k->x, x1);
+    if (i1 > i0) sj__span(sj__pixel_at(c, i0, y), i1 - i0, k->c, a);
+}
+
+/* Rounded fill (thick == 0) or a border of thickness thick inside the rect.
+   Only the corner columns of the corner rows need coverage per pixel; the
+   rest of every row is either all ink or none. */
 static void sj__raster_round(sj_ctx *c, const sj__cmd *k, int thick)
 {
     sj_rect r;
-    int rad = sj__radius(k->a, k->w, k->h), ri = 0, t = thick, band, x, y;
+    int rad = sj__radius(k->a, k->w, k->h), ri = 0, t = thick, band, x, y, x0, x1, side;
     unsigned a = sj__a256(k->c >> 24);
     const uint8_t *mo = NULL, *mi = NULL;
     if (!sj__clip_cmd(c, k, &r)) return;
@@ -114,26 +124,29 @@ static void sj__raster_round(sj_ctx *c, const sj__cmd *k, int thick)
         if (ri) mi = sj__corner(c, ri);
     }
     band = SJ__MAX(rad, t);
+    x0 = r.x;
+    x1 = r.x + r.w;
+    side = SJ__MIN(band, k->w);
     for (y = r.y; y < r.y + r.h; y++) {
         int j = y - k->y;
-        sj__pixel *p = sj__pixel_at(c, r.x, y);
         if (j >= band && j < k->h - band) {      /* plain rows */
-            if (!t) { sj__span(p, r.w, k->c, a); continue; }
-            for (x = r.x; x < r.x + r.w; x++, p++) {
-                int i = x - k->x;
-                if (i < t || i >= k->w - t) sj__plot(p, k->c, a, 255);
-            }
+            if (!t) { sj__span(sj__pixel_at(c, x0, y), r.w, k->c, a); continue; }
+            sj__fill_cols(c, k, y, 0, t, x0, x1, a);
+            sj__fill_cols(c, k, y, SJ__MAX(t, k->w - t), k->w, x0, x1, a);
             continue;
         }
-        for (x = r.x; x < r.x + r.w; x++, p++) {
+        if (!t || j < t || j >= k->h - t) sj__fill_cols(c, k, y, band, k->w - band, x0, x1, a);
+        for (x = x0; x < x1; x++) {
             int i = x - k->x;
-            unsigned cov = rad ? sj__rr_cov(mo, rad, k->w, k->h, i, j) : 255;
+            unsigned cov;
+            if (i >= side && i < k->w - band) { x = k->x + k->w - band - 1; continue; }   /* the middle */
+            cov = rad ? sj__rr_cov(mo, rad, k->w, k->h, i, j) : 255;
             if (t && cov) {
                 unsigned in = ri ? sj__rr_cov(mi, ri, k->w - 2 * t, k->h - 2 * t, i - t, j - t)
                                  : (i >= t && j >= t && i < k->w - t && j < k->h - t) * 255u;
                 cov = cov > in ? cov - in : 0;
             }
-            sj__plot(p, k->c, a, cov);
+            sj__plot(sj__pixel_at(c, x, y), k->c, a, cov);
         }
     }
 }
