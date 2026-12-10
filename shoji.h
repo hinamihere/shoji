@@ -77,6 +77,7 @@ SJ_API void sj_set_image(sj_ctx *ui, int id, const sj_image *img); /* kept, not 
 SJ_API void sj_show    (sj_ctx *ui, int id, int on); /* also opens and closes dialogs */
 SJ_API void sj_enable  (sj_ctx *ui, int id, int on);
 SJ_API void sj_focus   (sj_ctx *ui, int id);      /* 0 clears the focus           */
+SJ_API void sj_select  (sj_ctx *ui, int id, int on); /* a ring in the style's accent */
 
 /* the rest */
 SJ_API void        sj_wake (sj_ctx *ui);          /* the only thread-safe call    */
@@ -413,6 +414,7 @@ typedef char sj__chk_desc[sizeof(sj_node_desc) == 28 ? 1 : -1];
 #define SJ__S_HIDDEN  0x01u
 #define SJ__S_DIS     0x02u
 #define SJ__S_DIS_INH 0x04u
+#define SJ__S_SELECT  0x08u
 
 /* Invariant: a node with any dirty bit has SJ__D_CHILD on all its ancestors. */
 #define SJ__D_PAINT   0x01u
@@ -710,6 +712,7 @@ static unsigned sj__traits(unsigned kind);
 static void     sj__w_init(sj_ctx *c, unsigned i);
 static void     sj__w_measure(sj_ctx *c, unsigned i, int *w, int *h);
 static void     sj__w_draw(sj_ctx *c, unsigned i);
+static void     sj__draw_select(sj_ctx *c, unsigned i);
 static void     sj__w_sync(sj_ctx *c, unsigned i);
 static void     sj__w_press(sj_ctx *c, unsigned i);
 static void     sj__w_drag(sj_ctx *c, unsigned i);
@@ -1936,6 +1939,17 @@ void sj_enable(sj_ctx *c, int id, int on)
     sj__mark(c, i, SJ__D_PAINT);
 }
 
+void sj_select(sj_ctx *c, int id, int on)
+{
+    uint16_t i;
+    if (!c) return;
+    i = sj__find(c, id);
+    if (i == SJ__NONE || i == 0) { SJ_LOG("sj_select: no widget %d", id); return; }
+    if (!on == !(c->nodes[i].state & SJ__S_SELECT)) return;
+    c->nodes[i].state ^= SJ__S_SELECT;
+    sj__mark(c, i, SJ__D_PAINT);
+}
+
 void sj_focus(sj_ctx *c, int id)
 {
     uint16_t i;
@@ -3116,7 +3130,10 @@ static void sj__render(sj_ctx *c)
             if (c->desc[i].kind == SJ_K_DIALOG) sj__dl_rect(c, R, c->theme->scrim);  /* dims all below */
 #endif
             b = sj__intersect(sj__inflate(sj__node_rect(c, i), out), c->dl_cull);
-            if (b.w > 0 && b.h > 0) sj__w_draw(c, i);
+            if (b.w > 0 && b.h > 0) {
+                if (c->nodes[i].state & SJ__S_SELECT) sj__draw_select(c, i);
+                sj__w_draw(c, i);
+            }
 #ifndef SJ_NO_SCROLL
             if (c->desc[i].kind == SJ_K_SCROLL) {
                 sj_rect v = sj__intersect(sj__scroll_view(c, i), c->dl_cull);
@@ -3321,11 +3338,20 @@ static void sj__emit_from(sj_ctx *c, unsigned i, int type, int value)
 /* The style's font size in device px. */
 static int sj__fpx(const sj_ctx *c, const sj__style *s) { return SJ__MAX(1, sj__px(c, s->font_size)); }
 
-static void sj__draw_ring(sj_ctx *c, sj_rect r, int radius)
+static void sj__draw_ring_in(sj_ctx *c, sj_rect r, int radius, uint32_t color)
 {
     const sj__theme *th = c->theme;
     int g = sj__px(c, th->focus_gap), w = sj__pxb(c, th->focus_w);
-    sj__dl_border(c, sj__inflate(r, g + w), radius + g + w, w, th->focus);
+    sj__dl_border(c, sj__inflate(r, g + w), radius + g + w, w, color);
+}
+
+static void sj__draw_ring(sj_ctx *c, sj_rect r, int radius) { sj__draw_ring_in(c, r, radius, c->theme->focus); }
+
+/* Around the node, where the focus ring goes; drawn first so a focus ring shows on top. */
+static void sj__draw_select(sj_ctx *c, unsigned i)
+{
+    const sj__style *s = sj__style_of(c, i);
+    sj__draw_ring_in(c, sj__node_rect(c, i), sj__px(c, s->radius), s->accent);
 }
 
 /* One line of text at pen x, its line box vertically centred in r. */

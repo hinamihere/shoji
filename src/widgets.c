@@ -171,11 +171,20 @@ static void sj__emit_from(sj_ctx *c, unsigned i, int type, int value)
 /* The style's font size in device px. */
 static int sj__fpx(const sj_ctx *c, const sj__style *s) { return SJ__MAX(1, sj__px(c, s->font_size)); }
 
-static void sj__draw_ring(sj_ctx *c, sj_rect r, int radius)
+static void sj__draw_ring_in(sj_ctx *c, sj_rect r, int radius, uint32_t color)
 {
     const sj__theme *th = c->theme;
     int g = sj__px(c, th->focus_gap), w = sj__pxb(c, th->focus_w);
-    sj__dl_border(c, sj__inflate(r, g + w), radius + g + w, w, th->focus);
+    sj__dl_border(c, sj__inflate(r, g + w), radius + g + w, w, color);
+}
+
+static void sj__draw_ring(sj_ctx *c, sj_rect r, int radius) { sj__draw_ring_in(c, r, radius, c->theme->focus); }
+
+/* Around the node, where the focus ring goes; drawn first so a focus ring shows on top. */
+static void sj__draw_select(sj_ctx *c, unsigned i)
+{
+    const sj__style *s = sj__style_of(c, i);
+    sj__draw_ring_in(c, sj__node_rect(c, i), sj__px(c, s->radius), s->accent);
 }
 
 /* One line of text at pen x, its line box vertically centred in r. */

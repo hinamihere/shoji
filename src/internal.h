@@ -113,6 +113,7 @@ typedef char sj__chk_desc[sizeof(sj_node_desc) == 28 ? 1 : -1];
 #define SJ__S_HIDDEN  0x01u
 #define SJ__S_DIS     0x02u
 #define SJ__S_DIS_INH 0x04u
+#define SJ__S_SELECT  0x08u
 
 /* Invariant: a node with any dirty bit has SJ__D_CHILD on all its ancestors. */
 #define SJ__D_PAINT   0x01u
@@ -410,6 +411,7 @@ static unsigned sj__traits(unsigned kind);
 static void     sj__w_init(sj_ctx *c, unsigned i);
 static void     sj__w_measure(sj_ctx *c, unsigned i, int *w, int *h);
 static void     sj__w_draw(sj_ctx *c, unsigned i);
+static void     sj__draw_select(sj_ctx *c, unsigned i);
 static void     sj__w_sync(sj_ctx *c, unsigned i);
 static void     sj__w_press(sj_ctx *c, unsigned i);
 static void     sj__w_drag(sj_ctx *c, unsigned i);

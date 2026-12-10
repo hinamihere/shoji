@@ -328,6 +328,24 @@ static void test_layout_event(void)
     CHECK_EQ(sj_get_rect(ui, ID_SAVE).w, 0);
 }
 
+static void test_select(void)
+{
+    sj_ctx *ui = t_open(&T, &settings_layout, 400, 300, 256);
+    sj_rect r = sj_get_rect(ui, ID_SAVE);
+    int at = (r.y - 2) * 400 + r.x + r.w / 2;     /* in the ring: 1 px gap, 2 px wide */
+    uint32_t bg = T.px[at];
+    sj_select(ui, ID_SAVE, 1);
+    sj_frame(ui);
+    CHECK_EQ(T.px[at] & 0xFFFFFFu, 0x3B6EA8u);
+    sj_focus(ui, ID_SAVE);                       /* both: the focus ring shows on top */
+    sj_frame(ui);
+    sj_select(ui, ID_SAVE, 0);
+    sj_focus(ui, 0);
+    sj_frame(ui);
+    CHECK_EQ(T.px[at], bg);
+    EXPECT_NONE(ui);
+}
+
 static void test_double_click(void)
 {
     sj_ctx *ui = t_open(&T, &settings_layout, 400, 300, 256);
@@ -991,6 +1009,7 @@ int main(void)
     test_keyboard();
     test_punctuation();
     test_layout_event();
+    test_select();
     test_double_click();
     test_loop();
     test_idle_frame_does_nothing();

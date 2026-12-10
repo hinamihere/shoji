@@ -763,6 +763,17 @@ void sj_enable(sj_ctx *c, int id, int on)
     sj__mark(c, i, SJ__D_PAINT);
 }
 
+void sj_select(sj_ctx *c, int id, int on)
+{
+    uint16_t i;
+    if (!c) return;
+    i = sj__find(c, id);
+    if (i == SJ__NONE || i == 0) { SJ_LOG("sj_select: no widget %d", id); return; }
+    if (!on == !(c->nodes[i].state & SJ__S_SELECT)) return;
+    c->nodes[i].state ^= SJ__S_SELECT;
+    sj__mark(c, i, SJ__D_PAINT);
+}
+
 void sj_focus(sj_ctx *c, int id)
 {
     uint16_t i;

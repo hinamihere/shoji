@@ -398,7 +398,10 @@ static void sj__render(sj_ctx *c)
             if (c->desc[i].kind == SJ_K_DIALOG) sj__dl_rect(c, R, c->theme->scrim);  /* dims all below */
 #endif
             b = sj__intersect(sj__inflate(sj__node_rect(c, i), out), c->dl_cull);
-            if (b.w > 0 && b.h > 0) sj__w_draw(c, i);
+            if (b.w > 0 && b.h > 0) {
+                if (c->nodes[i].state & SJ__S_SELECT) sj__draw_select(c, i);
+                sj__w_draw(c, i);
+            }
 #ifndef SJ_NO_SCROLL
             if (c->desc[i].kind == SJ_K_SCROLL) {
                 sj_rect v = sj__intersect(sj__scroll_view(c, i), c->dl_cull);
