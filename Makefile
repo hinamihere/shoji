@@ -40,6 +40,14 @@ golden-update: $(O)/golden
 dist-check:
 	tools/amalgamate.sh src | cmp -s - shoji.h || { echo "shoji.h is stale: run make"; exit 1; }
 
+X11LIBS = -lX11 -lXext
+
+examples: $(O)/settings
+
+$(O)/settings: examples/settings.c shoji.h backends/shoji_x11.h
+	@mkdir -p $(O)
+	$(CC) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $(CFLAGS_EXTRA) -I. -Ibackends -o $@ examples/settings.c $(X11LIBS)
+
 size: shoji.h
 	@mkdir -p $(O)
 	printf '#define SHOJI_IMPLEMENTATION\n#define SJ_NO_BACKEND\n#define NDEBUG\n#include "shoji.h"\n' | \
@@ -49,4 +57,4 @@ size: shoji.h
 clean:
 	rm -rf build
 
-.PHONY: all check sanitize golden-update dist-check size clean
+.PHONY: all check sanitize golden-update dist-check size clean examples
