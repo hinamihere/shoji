@@ -17,38 +17,7 @@ static int t_fails, t_checks;
 #define CHECK_EQ(a, b) do { long a_ = (long)(a), b_ = (long)(b); t_checks++; if (a_ != b_) { \
     t_fails++; fprintf(stderr, "%s:%d: %s == %ld, expected %ld\n", __FILE__, __LINE__, #a, a_, b_); } } while (0)
 
-enum {
-    ID_NAME   = 0x35ddfb6e,
-    ID_VOLUME = 0x7be19667,
-    ID_NOTIFY = 0x74939884,
-    ID_CANCEL = 0x17bbfe63,
-    ID_SAVE   = 0x5fd13190
-};
-
-static const char settings_strings[] =
-    "Settings\0" "Name\0" "Your name\0" "Volume\0" "Show notifications\0" "Cancel\0" "Save";
-
-static const int32_t settings_args[] = { 0, 100, 5 };
-
-/* window "Settings" { size 400 300  column { padding 12 gap 8 grow 1 ...
-   row { align end gap 8  button ID_CANCEL cancel  button ID_SAVE default } } } */
-static const sj_node_desc settings_nodes[] = {
-    {SJ_K_WINDOW,    0, 0, 0, 0,             11, 0xFFFF, 0,      0,         400, 300, {0, 0, 0, 0},     0, 0, 0},
-    {SJ_K_COLUMN,    0, 1, 0, 0,             11, 0,      0xFFFF, 0,         -1,  -1,  {12, 12, 12, 12}, 8, 0, 0},
-    {SJ_K_LABEL,     0, 0, 0, 0,              3, 1,      9,      0,         -1,  -1,  {0, 0, 0, 0},     0, 0, 0},
-    {SJ_K_TEXTFIELD, 0, 0, 0, 0,              4, 1,      14,     ID_NAME,   -1,  -1,  {0, 0, 0, 0},     0, 0, 0},
-    {SJ_K_LABEL,     0, 0, 0, 0,              5, 1,      24,     0,         -1,  -1,  {0, 0, 0, 0},     0, 0, 0},
-    {SJ_K_SLIDER,    0, 0, 0, 0,              6, 1,      0xFFFF, ID_VOLUME, -1,  -1,  {0, 0, 0, 0},     0, 3, 0},
-    {SJ_K_CHECKBOX,  0, 0, 0, SJ_F_CHECKED,   7, 1,      31,     ID_NOTIFY, -1,  -1,  {0, 0, 0, 0},     0, 0, 0},
-    {SJ_K_SPACER,    0, 1, 0, 0,              8, 1,      0xFFFF, 0,         -1,  -1,  {0, 0, 0, 0},     0, 0, 0},
-    {SJ_K_ROW,       0, 0, SJ_AL(SJ_A_END, 0), 0, 11, 1, 0xFFFF, 0,         -1,  -1,  {0, 0, 0, 0},     8, 0, 0},
-    {SJ_K_BUTTON,    0, 0, 0, SJ_F_CANCEL,   10, 8,      50,     ID_CANCEL, -1,  -1,  {0, 0, 0, 0},     0, 0, 0},
-    {SJ_K_BUTTON,    0, 0, 0, SJ_F_DEFAULT,  11, 8,      57,     ID_SAVE,   -1,  -1,  {0, 0, 0, 0},     0, 0, 0},
-};
-
-static const sj_layout_static settings_layout = {
-    SJ_FORMAT_VERSION, 11, 3, settings_nodes, settings_args, settings_strings, sizeof settings_strings
-};
+#include "settings.sj.h"                     /* sj2c output of examples/settings.sj */
 
 static uint32_t t_clock;
 static uint32_t t_time(void *user) { (void)user; return t_clock; }

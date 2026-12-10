@@ -252,7 +252,11 @@ static void sj__w_init(sj_ctx *c, unsigned i)
     if (!c->nodes[i].ext) return;
     e = (sj__ext_value *)(void *)(c->ext + (size_t)c->nodes[i].ext * 4);
     if (c->desc[i].kind == SJ_K_CHECKBOX) e->own = (c->desc[i].flags & SJ_F_CHECKED) != 0;
-    else if (c->desc[i].kind == SJ_K_SLIDER) e->own = sj__slider_range(c, i).min;
+    else if (c->desc[i].kind == SJ_K_SLIDER) {     /* args: min max step [value] */
+        const sj_node_desc *d = &c->desc[i];
+        unsigned a = (d->flags & SJ_F_MINMAX) ? 4u : 0u;
+        e->own = d->nargs >= a + 4 ? (int)c->args[d->args + a + 3] : sj__slider_range(c, i).min;
+    }
 }
 
 /* A text field shows its bound buffer or sj_set_text; desc text is the placeholder. */

@@ -10,15 +10,22 @@ SAN     = -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame
 SRC   = src/shoji.h.in $(wildcard src/*.c src/*.h)
 TESTS = $(O)/unit $(O)/golden
 
-all: shoji.h $(TESTS)
+all: shoji.h $(TESTS) $(O)/sj2c
 
 shoji.h: $(SRC) tools/amalgamate.sh
 	tools/amalgamate.sh src > $@
 
+$(O)/sj2c: tools/sj2c.c shoji.h
+	@mkdir -p $(O)
+	$(CC) $(WARN) $(CFLAGS) $(CFLAGS_EXTRA) -I. -o $@ tools/sj2c.c
+
+$(O)/%.sj.h: examples/%.sj $(O)/sj2c
+	$(O)/sj2c -o $@ $<
+
 # Tests do not use -Wconversion: it targets the library, not test code.
-$(O)/%: tests/%.c tests/test.h shoji.h
+$(O)/%: tests/%.c tests/test.h shoji.h $(O)/settings.sj.h
 	@mkdir -p $(O) build/images
-	$(CC) $(filter-out -Wconversion -Wsign-conversion,$(WARN)) $(CFLAGS) $(CFLAGS_EXTRA) -o $@ $<
+	$(CC) $(filter-out -Wconversion -Wsign-conversion,$(WARN)) $(CFLAGS) $(CFLAGS_EXTRA) -I$(O) -o $@ $<
 
 # The library itself, with every warning, as a user would compile it.
 $(O)/lib.o: shoji.h
@@ -26,9 +33,10 @@ $(O)/lib.o: shoji.h
 	printf '#define SHOJI_IMPLEMENTATION\n#define SJ_NO_BACKEND\n#include "shoji.h"\n' | \
 		$(CC) $(WARN) $(CFLAGS) $(CFLAGS_EXTRA) -I. -x c -c -o $@ -
 
-check: $(O)/lib.o $(TESTS)
+check: $(O)/lib.o $(TESTS) $(O)/sj2c
 	$(O)/unit
 	$(O)/golden
+	tests/sj2c.sh $(O)/sj2c
 
 sanitize:
 	$(MAKE) O=build/san CFLAGS="-O1 -g $(SAN)" check
@@ -44,9 +52,9 @@ X11LIBS = -lX11 -lXext
 
 examples: $(O)/settings
 
-$(O)/settings: examples/settings.c shoji.h backends/shoji_x11.h
+$(O)/settings: examples/settings.c shoji.h backends/shoji_x11.h $(O)/settings.sj.h
 	@mkdir -p $(O)
-	$(CC) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $(CFLAGS_EXTRA) -I. -Ibackends -o $@ examples/settings.c $(X11LIBS)
+	$(CC) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $(CFLAGS_EXTRA) -I. -Ibackends -I$(O) -o $@ examples/settings.c $(X11LIBS)
 
 size: shoji.h
 	@mkdir -p $(O)

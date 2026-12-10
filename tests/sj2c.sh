@@ -1,0 +1,70 @@
+#!/bin/sh
+# sj2c: errors point at the right place, and the output compiles.
+# Usage: tests/sj2c.sh path/to/sj2c
+set -u
+sj2c=$1
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+fails=0 checks=0
+
+# expect_error 'source' 'line:col: error: text'
+expect_error() {
+    checks=$((checks + 1))
+    printf '%s\n' "$1" > "$dir/t.sj"
+    if "$sj2c" --check "$dir/t.sj" 2> "$dir/err"; then
+        echo "sj2c: accepted: $1"; fails=$((fails + 1)); return
+    fi
+    grep -qF "t.sj:$2" "$dir/err" || {
+        echo "sj2c: for: $1"; echo "  expected: $2"; echo "  got:      $(cat "$dir/err")"
+        fails=$((fails + 1))
+    }
+}
+
+expect_error 'window { label }'                       '1:16: error: expected a string, got '"'}'"
+expect_error 'window { button "x" }'                  '1:17: error: expected an ID, got string "x"'
+expect_error 'window { button B "a" button B "b" }'   '1:30: error: B is used twice'
+expect_error 'window { column { label "a" gap 2 } }'  "1:29: error: 'gap' must come before the widgets"
+expect_error 'window { label "a" grow 1 grow 2 }'     "1:27: error: 'grow' given twice"
+expect_error 'window { slider S min 5 max 5 }'        "1:31: error: the slider's min must be below its max"
+expect_error 'window { slider S value 200 }'          "1:29: error: the slider's value must be within min..max"
+expect_error 'window { label "a" width 9000 }'        '1:26: error: the width must be 0..8000'
+expect_error 'window { padding 1 2 3 }'               '1:24: error: padding takes 1, 2 or 4 numbers'
+expect_error 'window { label "\q" }'                  '1:16: error: unknown escape \q'
+expect_error 'window { label "a" style fancy }'       '1:26: error: unknown style'
+expect_error 'window { radio R "a" }'                 "1:10: error: 'radio' is not supported yet"
+expect_error 'window {} window {}'                    '1:11: error: only one window per file'
+expect_error 'window { label "a"'                     '2:1: error: missing'
+expect_error 'shoji 2 window {}'                      '1:1: error: unknown format version'
+expect_error '// only a comment'                      '2:1: error: no window in the file'
+
+# every supported feature, compiled as C
+checks=$((checks + 1))
+cat > "$dir/all.sj" <<'SJ'
+shoji 1
+// comment
+window "All \u{2014} \"features\"" {
+    size 320 fill  noresize  padding 4 8  gap 2  align between stretch
+    row ROW_1 grow 2 {
+        padding 1 2 3 4
+        label "x" min 10 20 max 0 40 self center hidden
+        button B_1 "OK" style primary default width fill
+        button B_2 "No" cancel disabled notab
+    }
+    column { label LBL "\t\\" }
+    slider S_1 min -10 max 10 step 2 value 4 width 100
+    textfield T_1 placeholder "type"
+    checkbox C_1 "c" checked
+    spacer grow 3
+}
+SJ
+if "$sj2c" -o "$dir/all.sj.h" "$dir/all.sj" &&
+   printf '#include "shoji.h"\n#include "all.sj.h"\nconst void *p = &all_layout;\n' > "$dir/use.c" &&
+   ${CC:-cc} -std=c99 -pedantic -Wall -Werror -I. -I"$dir" -fsyntax-only "$dir/use.c"; then
+    grep -qF '{-10, 10, 2, 4}' "$dir/all.sj.h" 2>/dev/null || grep -qF '10, 20, 0, 40, -10, 10, 2, 4' "$dir/all.sj.h" ||
+        { echo "sj2c: unexpected args in all.sj.h"; fails=$((fails + 1)); }
+else
+    echo "sj2c: all.sj did not compile"; fails=$((fails + 1))
+fi
+
+echo "sj2c: $checks checks, $fails failed"
+[ "$fails" -eq 0 ]
