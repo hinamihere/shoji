@@ -154,6 +154,15 @@ static void sj__k_resize(int frame_now)
 static BOOL sj__k_yes(id self, SEL cmd) { (void)self; (void)cmd; return YES; }
 static BOOL sj__k_yes1(id self, SEL cmd, id a) { (void)self; (void)cmd; (void)a; return YES; }
 
+/* Core Graphics copies the pixels through this. Handing it the memory itself
+   lets it map the pages copy-on-write, and the next render then faults on
+   every page it writes. */
+static size_t sj__k_bytes(void *info, void *buf, off_t pos, size_t n)
+{
+    memcpy(buf, (const unsigned char *)info + pos, n);
+    return n;
+}
+
 /* Blits the framebuffer under the dirty rect; the view is flipped, the image is not. */
 static void sj__k_draw(id self, SEL cmd, CGRect dirty)
 {
@@ -175,8 +184,11 @@ static void sj__k_draw(id self, SEL cmd, CGRect dirty)
     if (x1 > sj__k.pw) x1 = sj__k.pw;
     if (y1 > sj__k.ph) y1 = sj__k.ph;
     if (x1 <= x0 || y1 <= y0) return;
-    prov = CGDataProviderCreateWithData(NULL, sj__k.fb + (size_t)y0 * (size_t)sj__k.pw + (size_t)x0,
-                                        ((size_t)(y1 - y0 - 1) * (size_t)sj__k.pw + (size_t)(x1 - x0)) * 4, NULL);
+    {
+        static const CGDataProviderDirectCallbacks cb = { 0, NULL, NULL, sj__k_bytes, NULL };
+        prov = CGDataProviderCreateDirect(sj__k.fb + (size_t)y0 * (size_t)sj__k.pw + (size_t)x0,
+                                          (off_t)(((size_t)(y1 - y0 - 1) * (size_t)sj__k.pw + (size_t)(x1 - x0)) * 4), &cb);
+    }
     img = CGImageCreate((size_t)(x1 - x0), (size_t)(y1 - y0), 8, 32, (size_t)sj__k.pw * 4, sj__k.cs,
                         kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst,
                         prov, NULL, false, kCGRenderingIntentDefault);
