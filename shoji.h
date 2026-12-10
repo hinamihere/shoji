@@ -23,6 +23,7 @@ extern "C" {
 /* ===== App API ======================================================== */
 
 typedef struct sj_ctx sj_ctx;
+typedef struct sj_image sj_image;
 
 typedef struct sj_event {
     int type;   /* SJ_CLICK, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE    */
@@ -58,12 +59,16 @@ SJ_API int     sj_wait(sj_ctx *ui);               /* draw, then sleep until some
 SJ_API int     sj_poll(sj_ctx *ui, sj_event *ev); /* 1 = got an event, 0 = none  */
 
 /* binding: the widget reads and writes your variable */
-SJ_API void sj_bind_int (sj_ctx *ui, int id, int *value);          /* checkbox, slider */
+SJ_API void sj_bind_int (sj_ctx *ui, int id, int *value);  /* checkbox, slider, radio group,
+                                                             list, dropdown, tabs */
 SJ_API void sj_bind_text(sj_ctx *ui, int id, char *buf, size_t size); /* text field, label */
+SJ_API void sj_bind_items(sj_ctx *ui, int id, const char *const *items, int count);
+                                                  /* list, dropdown: read, not copied */
 SJ_API void sj_touch    (sj_ctx *ui, int id);     /* "I changed the bound variable" */
 
 /* acting on a widget */
 SJ_API void sj_set_text(sj_ctx *ui, int id, const char *text); /* id 0: window title */
+SJ_API void sj_set_image(sj_ctx *ui, int id, const sj_image *img); /* kept, not copied */
 SJ_API void sj_show    (sj_ctx *ui, int id, int on);
 SJ_API void sj_enable  (sj_ctx *ui, int id, int on);
 SJ_API void sj_focus   (sj_ctx *ui, int id);      /* 0 clears the focus           */
@@ -76,6 +81,12 @@ SJ_API const char *sj_error(sj_ctx *ui);          /* last error, NULL if none   
 /* ===== Advanced API =================================================== */
 
 typedef struct sj_rect { int16_t x, y, w, h; } sj_rect;
+
+/* Pixels are 0xAARRGGBB, not premultiplied; stride in pixels. */
+struct sj_image {
+    int32_t         w, h, stride;
+    const uint32_t *pixels;
+};
 
 /* A layout as sj2c emits it: nodes in preorder, so the children of node i
    are i+1 .. end-1. Sizes are logical px. */
@@ -93,22 +104,41 @@ typedef struct sj_node_desc {
     uint16_t args;
 } sj_node_desc;
 
+/* A style from a .sj file: fields with their SJ_S_* bit set replace the
+   theme's, on top of the built-in variant base. Colors are 0xAARRGGBB. */
+typedef struct sj_style_desc {
+    uint8_t  base;      /* SJ_STYLE_*, 0 = none */
+    uint8_t  font_size, pad_x, pad_y, radius, border_w;
+    uint16_t set;
+    uint32_t bg, bg_hover, bg_press, fg, border, accent;
+} sj_style_desc;
+
+enum { SJ_S_BG = 1, SJ_S_FG = 2, SJ_S_BORDER = 4, SJ_S_FONT_SIZE = 8, SJ_S_BORDER_W = 16,
+       SJ_S_HOVER = 32, SJ_S_PRESS = 64, SJ_S_ACCENT = 128, SJ_S_PAD = 256, SJ_S_RADIUS = 512 };
+
 typedef struct sj_layout_static {
-    uint16_t            version;
-    uint16_t            n_nodes;
-    uint16_t            n_args;
-    const sj_node_desc *nodes;
-    const int32_t      *args;
-    const char         *strings;
-    uint32_t            strings_size;
+    uint16_t             version;
+    uint16_t             n_nodes;
+    uint16_t             n_args;
+    const sj_node_desc  *nodes;
+    const int32_t       *args;
+    const char          *strings;
+    uint32_t             strings_size;
+    const sj_style_desc *styles;      /* node style SJ_STYLE_COUNT + k is styles[k] */
+    uint16_t             n_styles;
 } sj_layout_static;
 
-#define SJ_FORMAT_VERSION 1
+#define SJ_FORMAT_VERSION 2
 
 enum {
     SJ_K_WINDOW, SJ_K_COLUMN, SJ_K_ROW, SJ_K_SPACER, SJ_K_LABEL, SJ_K_BUTTON,
-    SJ_K_CHECKBOX, SJ_K_SLIDER, SJ_K_TEXTFIELD, SJ_K_COUNT
+    SJ_K_CHECKBOX, SJ_K_SLIDER, SJ_K_TEXTFIELD, SJ_K_RADIOGROUP, SJ_K_RADIO,
+    SJ_K_SEPARATOR, SJ_K_SCROLL, SJ_K_LIST, SJ_K_DROPDOWN, SJ_K_TABS, SJ_K_TAB,
+    SJ_K_IMAGE, SJ_K_COUNT
 };
+/* Args after the min/max ones, if any:
+   slider min max step [value]; radio [value]; list rows item...; dropdown item...
+   (items are offsets into strings) */
 
 enum { SJ_STYLE_NONE, SJ_STYLE_PRIMARY, SJ_STYLE_DANGER, SJ_STYLE_FLAT,
        SJ_STYLE_MUTED, SJ_STYLE_TITLE, SJ_STYLE_COUNT };
@@ -126,6 +156,9 @@ enum { SJ_A_DEFAULT, SJ_A_START, SJ_A_CENTER, SJ_A_END, SJ_A_STRETCH, SJ_A_BETWE
 #define SJ_F_NOTAB    0x0040u
 #define SJ_F_NORESIZE 0x0080u
 #define SJ_F_SELF(a)  ((uint16_t)((a) << 8))
+#define SJ_F_SCROLL_X 0x0800u  /* scroll: horizontal          */
+#define SJ_F_SCROLL_Y 0x1000u  /* scroll: vertical            */
+#define SJ_F_ROW      0x2000u  /* radio group: side by side   */
 
 #define SJ_AUTO (-1)
 #define SJ_FILL (-2)
@@ -201,6 +234,8 @@ SJ_API void    sj_push_mouse_move  (sj_ctx *ui, int16_t x, int16_t y);
 SJ_API void    sj_push_mouse_button(sj_ctx *ui, int16_t x, int16_t y, int button,
                                     int down, int mods);
 SJ_API void    sj_push_mouse_leave (sj_ctx *ui);
+SJ_API void    sj_push_wheel       (sj_ctx *ui, int dx, int dy); /* 120 per notch;
+                                                     dy > 0 scrolls down */
 SJ_API void    sj_push_key         (sj_ctx *ui, int key, int mods,
                                     int state); /* 0 up, 1 down, 2 repeat */
 SJ_API void    sj_push_text        (sj_ctx *ui, const char *utf8, int len); /* typed */
@@ -310,6 +345,21 @@ SJ_API void sj_set_target(sj_ctx *ui, const sj_target *target);
 #define SJ_BLINK_MS 530               /* 0: a solid caret, no timer */
 #endif
 #define SJ__BLINK_FOR_MS 10000        /* then the caret stays solid and the timer stops */
+/* Widgets an app does not use can be left out: SJ_NO_TEXTFIELD, SJ_NO_SLIDER,
+   SJ_NO_RADIO, SJ_NO_SCROLL, SJ_NO_LIST (list and dropdown), SJ_NO_TABS,
+   SJ_NO_IMAGE. A layout that uses one then fails to load. */
+
+/* Logical px */
+#define SJ__ROW_PAD     4             /* list row: above and below the text */
+#define SJ__BAR_W       8             /* scroll bar, drawn over the content edge */
+#define SJ__BAR_MIN     20            /* shortest thumb */
+#define SJ__SCROLL_MIN  100           /* scroll viewport without a size */
+#define SJ__LIST_W      200
+#define SJ__POPUP_ROWS  8
+#define SJ__TAB_PAD     12
+#define SJ__WHEEL_LINES 3             /* per notch */
+#define SJ__SCROLL_NEST 4             /* scroll areas nested deeper show no content */
+
 #ifndef SJ_TEXT_DEFAULT_CAP
 #define SJ_TEXT_DEFAULT_CAP 64
 #endif
@@ -375,7 +425,7 @@ typedef struct sj__binding {
     uint8_t  _pad;
 } sj__binding;
 
-enum { SJ__B_FREE, SJ__B_INT, SJ__B_TEXT };
+enum { SJ__B_FREE, SJ__B_INT, SJ__B_TEXT, SJ__B_ITEMS };   /* ITEMS: size is the count */
 
 /* int, like the variables apps bind (int32_t is long on some embedded toolchains) */
 typedef struct sj__ext_value {
@@ -384,12 +434,40 @@ typedef struct sj__ext_value {
     int grab;     /* slider: pointer offset from the thumb centre, px */
 } sj__ext_value;
 
+/* own comes first in every ext with a value: sj__value_ptr reads it */
+typedef struct sj__ext_scroll {
+    int16_t sx, sy;                   /* px the content is shifted */
+    int16_t grab;                     /* thumb drag: pointer offset in the thumb */
+    uint8_t drag;                     /* 0, or 1 + axis while dragging a thumb */
+    uint8_t _pad;
+} sj__ext_scroll;
+
+typedef struct sj__ext_list {
+    int  own;
+    int32_t top;                      /* px scrolled; lists are not limited to int16 */
+    const char *const *items;         /* sj_bind_items, or NULL: the .sj items */
+    int32_t count;
+    int16_t hover;                    /* row under the pointer, -1 = none */
+    int16_t grab;                     /* thumb drag offset, -1 = not dragging */
+} sj__ext_list;
+
+typedef struct sj__ext_tabs {
+    int     own;
+    int16_t hover;                    /* tab label under the pointer, -1 = none */
+    int16_t shown;                    /* the page that is showing */
+} sj__ext_tabs;
+
+typedef struct sj__ext_image { const sj_image *img; } sj__ext_image;
+
+#define SJ__EXT(c, i, T) ((T *)(void *)((c)->ext + (size_t)(c)->nodes[i].ext * 8))
+
 /* sj_set_text record in the dyn pool, followed by cap bytes */
 typedef struct sj__dyn {
     uint16_t cap, len, node, _pad;
 } sj__dyn;
 
-enum { SJ__SK_LABEL, SJ__SK_BUTTON, SJ__SK_CHECK, SJ__SK_SLIDER, SJ__SK_TEXTFIELD, SJ__SK_COUNT };
+enum { SJ__SK_LABEL, SJ__SK_BUTTON, SJ__SK_CHECK, SJ__SK_SLIDER, SJ__SK_TEXTFIELD, SJ__SK_LIST,
+       SJ__SK_COUNT };
 
 /* Colors are 0xAARRGGBB; sizes are logical px, scaled when read. */
 typedef struct sj__style {
@@ -408,6 +486,11 @@ typedef struct sj__variant {
 #define SJ__SF_BORDER    0x04u
 #define SJ__SF_FONT_SIZE 0x08u
 #define SJ__SF_BORDER_W  0x10u
+#define SJ__SF_HOVER     0x20u
+#define SJ__SF_PRESS     0x40u
+#define SJ__SF_ACCENT    0x80u
+#define SJ__SF_PAD       0x100u
+#define SJ__SF_RADIUS    0x200u
 
 typedef struct sj__theme {
     uint32_t window_bg, ink, muted, placeholder, surface, focus, disabled_fg, disabled_bg;
@@ -419,7 +502,7 @@ typedef struct sj__theme {
 } sj__theme;
 
 enum { SJ__OP_RECT = 1, SJ__OP_RRECT, SJ__OP_BORDER, SJ__OP_TEXT, SJ__OP_ICON,
-       SJ__OP_CLIP_PUSH, SJ__OP_CLIP_POP };
+       SJ__OP_CLIP_PUSH, SJ__OP_CLIP_POP, SJ__OP_IMAGE };
 
 enum { SJ__ICON_CHECK };
 
@@ -437,7 +520,7 @@ typedef struct sj__cmd_text {
     int16_t     base;
 } sj__cmd_text;
 
-typedef union sj__slot { sj__cmd cmd; sj__cmd_text text; } sj__slot;
+typedef union sj__slot { sj__cmd cmd; sj__cmd_text text; const sj_image *img; } sj__slot;
 
 typedef struct sj__raster {
     sj_surface s;
@@ -524,6 +607,12 @@ struct sj_ctx {
     int      mods;
     sj__edit ed;
     uint8_t  win_active, cursor;
+    uint16_t popup;                   /* the dropdown whose list is open, or SJ__NONE */
+    sj_rect  popup_r;
+    int32_t  popup_top;               /* px scrolled */
+    int16_t  popup_hover;             /* highlighted row */
+    const sj_style_desc *user_styles;
+    uint16_t n_user_styles;
 
     uint8_t    mode, open, quit;
     uint8_t    close_pending;         /* 1 queued, 2 polled */
@@ -563,14 +652,16 @@ static void     sj__set_hot(sj_ctx *c, uint16_t n);
 static void     sj__set_focus(sj_ctx *c, uint16_t n, int visible);
 static uint32_t sj__now(sj_ctx *c);
 static void     sj__edit_focus(sj_ctx *c, uint16_t from, uint16_t to, int keyboard);
+#ifndef SJ_NO_TEXTFIELD
 static int      sj__edit_key(sj_ctx *c, unsigned i, int key, int mods);
 static void     sj__edit_press(sj_ctx *c, unsigned i, int extend);
 static void     sj__edit_drag(sj_ctx *c, unsigned i);
-static void     sj__edit_middle(sj_ctx *c, unsigned i);
-static void     sj__edit_wake(sj_ctx *c);
 static sj_rect  sj__field_inner(sj_ctx *c, unsigned i);
 static void     sj__edit_draw(sj_ctx *c, unsigned i, sj_rect inner, uint32_t fg);
 static void     sj__edit_touched(sj_ctx *c, unsigned i);
+#endif
+static void     sj__edit_middle(sj_ctx *c, unsigned i);
+static void     sj__edit_wake(sj_ctx *c);
 static int32_t  sj__edit_frame(sj_ctx *c);
 static sj_rect  sj__node_rect(const sj_ctx *c, unsigned i);
 static sj_rect  sj__intersect(sj_rect a, sj_rect b);
@@ -606,6 +697,30 @@ static void     sj__w_drag(sj_ctx *c, unsigned i);
 static void     sj__w_release(sj_ctx *c, unsigned i, int inside);
 static int      sj__w_key(sj_ctx *c, unsigned i, int key, int mods, int repeat);
 static void     sj__w_key_up(sj_ctx *c, unsigned i);
+static int      sj__w_wheel(sj_ctx *c, unsigned i, int dx, int dy);
+static void     sj__w_hover(sj_ctx *c, unsigned i);
+static void     sj__place(sj_ctx *c, unsigned i, int x, int y, int w, int h);
+#ifndef SJ_NO_SCROLL
+static void     sj__scroll_measure(sj_ctx *c, unsigned i, int *w, int *h);
+static void     sj__scroll_arrange(sj_ctx *c, unsigned i);
+static sj_rect  sj__scroll_view(const sj_ctx *c, unsigned i);
+static int      sj__scroll_bar_at(const sj_ctx *c, unsigned i, int x, int y);
+static void     sj__scroll_bars(sj_ctx *c, unsigned i);
+static void     sj__scroll_to(sj_ctx *c, unsigned n);
+#endif
+#ifndef SJ_NO_TABS
+static void     sj__tabs_measure(sj_ctx *c, unsigned i, int *w, int *h);
+static void     sj__tabs_arrange(sj_ctx *c, unsigned i);
+#endif
+#ifndef SJ_NO_LIST
+static void     sj__popup_close(sj_ctx *c);
+static void     sj__popup_draw(sj_ctx *c);
+static void     sj__popup_move(sj_ctx *c);
+static void     sj__popup_wheel(sj_ctx *c, int dy);
+static int      sj__popup_row_at(sj_ctx *c, int x, int y);
+static void     sj__popup_pick(sj_ctx *c, int k);
+static int      sj__dropdown_key(sj_ctx *c, unsigned i, int key, int mods, int repeat);
+#endif
 /* ---- src/font.c ---- */
 /* Built-in data: the misc-fixed 6x13 bitmap font and the icon masks. */
 
@@ -1333,11 +1448,12 @@ int sj_poll(sj_ctx *c, sj_event *ev)
 
 /* ---- binding ----------------------------------------------------------------------------- */
 
+/* every kind with SJ__T_INT keeps own first in its ext */
 static int *sj__value_ptr(sj_ctx *c, unsigned i)
 {
     const sj__node *N = &c->nodes[i];
     if (N->bind && c->binds[N->bind - 1].kind == SJ__B_INT) return (int *)c->binds[N->bind - 1].ptr;
-    return &((sj__ext_value *)(void *)(c->ext + (size_t)N->ext * 4))->own;
+    return &((sj__ext_value *)(void *)(c->ext + (size_t)N->ext * 8))->own;
 }
 
 static const char *sj__node_text(const sj_ctx *c, unsigned i, int *len)
@@ -1364,7 +1480,21 @@ static const char *sj__node_text(const sj_ctx *c, unsigned i, int *len)
 static int sj__bind_kind_ok(const sj_ctx *c, unsigned i, int kind)
 {
     unsigned t = sj__traits(c->desc[i].kind);
+    if (kind == SJ__B_ITEMS) return c->desc[i].kind == SJ_K_LIST || c->desc[i].kind == SJ_K_DROPDOWN;
     return kind == SJ__B_INT ? (t & SJ__T_INT) != 0 : (t & SJ__T_TEXT) != 0;
+}
+
+/* Items live in the widget's ext, not in node.bind: a list binds an int too. */
+static void sj__attach_items(sj_ctx *c, unsigned i, const sj__binding *b)
+{
+#ifndef SJ_NO_LIST
+    sj__ext_list *e = SJ__EXT(c, i, sj__ext_list);
+    e->items = b ? (const char *const *)b->ptr : NULL;
+    e->count = b ? (int32_t)b->size : 0;
+    sj__mark(c, i, SJ__D_TOUCHED);
+#else
+    (void)c; (void)i; (void)b;
+#endif
 }
 
 static void sj__bind(sj_ctx *c, int id, int kind, void *ptr, size_t size)
@@ -1375,32 +1505,42 @@ static void sj__bind(sj_ctx *c, int id, int kind, void *ptr, size_t size)
     if (!c) return;
     node = sj__find(c, id);
     if (node != SJ__NONE && !sj__bind_kind_ok(c, node, kind)) {
-        SJ_LOG("cannot bind %s to widget %d", kind == SJ__B_INT ? "an int" : "text", id);
+        SJ_LOG("cannot bind %s to widget %d", kind == SJ__B_INT ? "an int" : kind == SJ__B_TEXT ? "text"
+               : "items", id);
         return;
     }
     for (k = 0; k < SJ_MAX_BINDINGS; k++)
-        if (c->binds[k].kind != SJ__B_FREE && c->binds[k].id == id) { b = &c->binds[k]; break; }
+        if (c->binds[k].kind != SJ__B_FREE && c->binds[k].id == id &&
+            (c->binds[k].kind == SJ__B_ITEMS) == (kind == SJ__B_ITEMS)) { b = &c->binds[k]; break; }
     if (!b && ptr)
         for (k = 0; k < SJ_MAX_BINDINGS; k++)
             if (c->binds[k].kind == SJ__B_FREE) { b = &c->binds[k]; break; }
-    if (!b) {
-        if (ptr) SJ_LOG("all %d bindings are in use", SJ_MAX_BINDINGS);
-        if (node != SJ__NONE) { c->nodes[node].bind = 0; sj__mark(c, node, SJ__D_TOUCHED); }
-        return;
-    }
-    if (!ptr) {                                   /* binding NULL unbinds */
-        b->kind = SJ__B_FREE;
-        if (node != SJ__NONE) { c->nodes[node].bind = 0; sj__mark(c, node, SJ__D_TOUCHED); }
+    if (!b || !ptr) {                             /* binding NULL unbinds */
+        if (!b && ptr) SJ_LOG("all %d bindings are in use", SJ_MAX_BINDINGS);
+        if (b) b->kind = SJ__B_FREE;
+        if (node == SJ__NONE) return;
+        if (kind == SJ__B_ITEMS) sj__attach_items(c, node, NULL);
+        else { c->nodes[node].bind = 0; sj__mark(c, node, SJ__D_TOUCHED); }
         return;
     }
     b->ptr = ptr; b->size = size; b->id = id; b->kind = (uint8_t)kind; b->node = node;
-    if (node != SJ__NONE) {
+    if (node != SJ__NONE && kind == SJ__B_ITEMS) {
+        sj__attach_items(c, node, b);
+    } else if (node != SJ__NONE) {
         c->nodes[node].bind = (uint8_t)(k + 1);
         sj__mark(c, node, SJ__D_TOUCHED);
     }
 }
 
 void sj_bind_int(sj_ctx *c, int id, int *value) { sj__bind(c, id, SJ__B_INT, value, 0); }
+
+void sj_bind_items(sj_ctx *c, int id, const char *const *items, int count)
+{
+    union { const char *const *c; void *p; } u;   /* kept const: read, never written */
+    u.c = items;
+    if (count <= 0) count = 0;
+    sj__bind(c, id, SJ__B_ITEMS, items || count ? u.p : NULL, (size_t)count);
+}
 
 void sj_bind_text(sj_ctx *c, int id, char *buf, size_t size)
 {
@@ -1420,7 +1560,45 @@ void sj_touch(sj_ctx *c, int id)
 
 static size_t sj__ext_size(unsigned kind)
 {
-    return (kind == SJ_K_CHECKBOX || kind == SJ_K_SLIDER) ? sizeof(sj__ext_value) : 0;
+    size_t n = 0;
+    switch (kind) {
+    case SJ_K_CHECKBOX: case SJ_K_SLIDER: case SJ_K_RADIOGROUP: n = sizeof(sj__ext_value); break;
+    case SJ_K_SCROLL:   n = sizeof(sj__ext_scroll); break;
+    case SJ_K_LIST: case SJ_K_DROPDOWN: n = sizeof(sj__ext_list); break;
+    case SJ_K_TABS:     n = sizeof(sj__ext_tabs); break;
+    case SJ_K_IMAGE:    n = sizeof(sj__ext_image); break;
+    default: break;
+    }
+    return (n + 7) & ~(size_t)7;              /* ext slots are 8 bytes: some hold pointers */
+}
+
+/* Kinds this build leaves out. */
+static int sj__kind_off(unsigned kind)
+{
+    switch (kind) {
+#ifdef SJ_NO_TEXTFIELD
+    case SJ_K_TEXTFIELD: return 1;
+#endif
+#ifdef SJ_NO_SLIDER
+    case SJ_K_SLIDER: return 1;
+#endif
+#ifdef SJ_NO_RADIO
+    case SJ_K_RADIOGROUP: case SJ_K_RADIO: return 1;
+#endif
+#ifdef SJ_NO_SCROLL
+    case SJ_K_SCROLL: return 1;
+#endif
+#ifdef SJ_NO_LIST
+    case SJ_K_LIST: case SJ_K_DROPDOWN: return 1;
+#endif
+#ifdef SJ_NO_TABS
+    case SJ_K_TABS: case SJ_K_TAB: return 1;
+#endif
+#ifdef SJ_NO_IMAGE
+    case SJ_K_IMAGE: return 1;
+#endif
+    default: return 0;
+    }
 }
 
 static int sj__check_layout(sj_ctx *c, const sj_layout_static *L)
@@ -1441,6 +1619,18 @@ static int sj__check_layout(sj_ctx *c, const sj_layout_static *L)
         const sj_node_desc *d = &L->nodes[i];
         unsigned p = d->parent;
         if (d->kind >= SJ_K_COUNT) { sj__error(c, "node %d: unknown kind", NULL, (long)i); return 0; }
+        if (sj__kind_off(d->kind)) {
+            sj__error(c, "node %d: this build leaves out its kind (an SJ_NO_ switch)", NULL, (long)i);
+            return 0;
+        }
+        if (i && ((d->kind == SJ_K_RADIO) != (L->nodes[d->parent].kind == SJ_K_RADIOGROUP) ||
+                  (d->kind == SJ_K_TAB) != (L->nodes[d->parent].kind == SJ_K_TABS) ||
+                  (L->nodes[d->parent].kind == SJ_K_SCROLL && (i != d->parent + 1u ||
+                                                                d->end != L->nodes[d->parent].end)))) {
+            sj__error(c, "node %d: a radio needs a radio group, a tab needs tabs and a scroll one child",
+                      NULL, (long)i);
+            return 0;
+        }
         if (i == 0) {
             if (d->kind != SJ_K_WINDOW || p != SJ__NONE || d->end != n) {
                 sj__error(c, "node 0 must be the window and contain everything", NULL, 0);
@@ -1464,7 +1654,8 @@ static int sj__check_layout(sj_ctx *c, const sj_layout_static *L)
             sj__error(c, "node %d: args out of range", NULL, (long)i);
             return 0;
         }
-        if (d->style >= SJ_STYLE_COUNT || d->id < 0) {
+        if (d->style >= SJ_STYLE_COUNT + L->n_styles || d->id < 0 ||
+            (d->style >= SJ_STYLE_COUNT && !L->styles)) {
             sj__error(c, "node %d: bad style or id", NULL, (long)i);
             return 0;
         }
@@ -1475,7 +1666,7 @@ static int sj__check_layout(sj_ctx *c, const sj_layout_static *L)
 int sj_load_static(sj_ctx *c, const sj_layout_static *L)
 {
     unsigned i, n, named = 0, cap = 8, k;
-    size_t ext_bytes = 4;
+    size_t ext_bytes = 8;
     if (!c) return 0;
     if (!sj__check_layout(c, L)) return 0;
     n = L->n_nodes;
@@ -1502,11 +1693,14 @@ int sj_load_static(sj_ctx *c, const sj_layout_static *L)
     c->dyn = c->lo;
     c->desc = L->nodes; c->args = L->args; c->n_args = L->n_args;
     c->strings = L->strings ? L->strings : ""; c->strings_size = L->strings_size;
+    c->user_styles = L->styles; c->n_user_styles = L->n_styles;
+    memset(c->styles, 0, sizeof c->styles);       /* resolved styles may name the old ones */
+    c->popup = SJ__NONE;
     c->idmap_mask = cap - 1;
     memset(c->idmap, 0, cap * sizeof(uint16_t));
     memset(c->ext, 0, ext_bytes);
 
-    ext_bytes = 4;
+    ext_bytes = 8;
     for (i = 0; i < n; i++) {
         const sj_node_desc *d = &L->nodes[i];
         sj__node *N = &c->nodes[i];
@@ -1516,7 +1710,7 @@ int sj_load_static(sj_ctx *c, const sj_layout_static *L)
         if (d->flags & SJ_F_DISABLED) N->state |= SJ__S_DIS;
         if (i && (c->nodes[d->parent].state & (SJ__S_DIS | SJ__S_DIS_INH))) N->state |= SJ__S_DIS_INH;
         if (sj__ext_size(d->kind)) {
-            N->ext = (uint16_t)(ext_bytes / 4);
+            N->ext = (uint16_t)(ext_bytes / 8);
             ext_bytes += sj__ext_size(d->kind);
         }
         if (d->id) {
@@ -1540,7 +1734,9 @@ int sj_load_static(sj_ctx *c, const sj_layout_static *L)
         sj__binding *b = &c->binds[k];
         if (b->kind == SJ__B_FREE) continue;
         b->node = sj__find(c, b->id);
-        if (b->node != SJ__NONE && sj__bind_kind_ok(c, b->node, b->kind)) {
+        if (b->node != SJ__NONE && b->kind == SJ__B_ITEMS && sj__bind_kind_ok(c, b->node, b->kind)) {
+            sj__attach_items(c, b->node, b);
+        } else if (b->node != SJ__NONE && sj__bind_kind_ok(c, b->node, b->kind)) {
             c->nodes[b->node].bind = (uint8_t)(k + 1);
             c->nodes[b->node].dirty |= SJ__D_TOUCHED;
         } else {
@@ -1651,6 +1847,23 @@ static void sj__drop_state_in(sj_ctx *c, unsigned root)
         c->key_press = 0;
     }
     if (c->hot != SJ__NONE && sj__inside(c, c->hot, root)) c->hot = SJ__NONE;
+#ifndef SJ_NO_LIST
+    if (c->popup != SJ__NONE && sj__inside(c, c->popup, root)) sj__popup_close(c);
+#endif
+}
+
+void sj_set_image(sj_ctx *c, int id, const sj_image *img)
+{
+    uint16_t i;
+    if (!c) return;
+    i = sj__find(c, id);
+    if (i == SJ__NONE || c->desc[i].kind != SJ_K_IMAGE) { SJ_LOG("sj_set_image: no image %d", id); return; }
+#ifndef SJ_NO_IMAGE
+    SJ__EXT(c, i, sj__ext_image)->img = img;
+    sj__mark(c, i, SJ__D_TOUCHED);
+#else
+    (void)img;
+#endif
 }
 
 void sj_show(sj_ctx *c, int id, int on)
@@ -1748,7 +1961,15 @@ static uint16_t sj__hit(const sj_ctx *c, int x, int y)
             i = c->desc[i].end;
             continue;
         }
-        best = (uint16_t)i++;
+        best = (uint16_t)i;
+#ifndef SJ_NO_SCROLL
+        if (c->desc[i].kind == SJ_K_SCROLL &&
+            (sj__scroll_bar_at(c, i, x, y) || !sj__in_rect(sj__scroll_view(c, i), x, y))) {
+            i = c->desc[i].end;
+            continue;
+        }
+#endif
+        i++;
     }
     return best;
 }
@@ -1779,11 +2000,17 @@ static void sj__set_focus(sj_ctx *c, uint16_t n, int visible)
         return;
     }
     sj__cancel_key_press(c);
+#ifndef SJ_NO_LIST
+    sj__popup_close(c);
+#endif
     if (c->focus != SJ__NONE) sj__mark(c, c->focus, SJ__D_PAINT);
     if (n != SJ__NONE) sj__mark(c, n, SJ__D_PAINT);
     sj__edit_focus(c, c->focus, n, visible);
     c->focus = n;
     c->focus_visible = (uint8_t)!!visible;
+#ifndef SJ_NO_SCROLL
+    if (visible && n != SJ__NONE) sj__scroll_to(c, n);
+#endif
 }
 
 static void sj__flush_move(sj_ctx *c)
@@ -1793,12 +2020,19 @@ static void sj__flush_move(sj_ctx *c)
     c->move_pending = 0;
     if (!c->n) return;
     h = c->mouse_in ? sj__hit(c, c->mx, c->my) : SJ__NONE;
+#ifndef SJ_NO_LIST
+    if (c->popup != SJ__NONE && c->mouse_in && sj__in_rect(c->popup_r, c->mx, c->my)) {
+        h = SJ__NONE;                             /* the popup covers what is under it */
+        if (c->active == SJ__NONE) sj__popup_move(c);
+    }
+#endif
     if (c->active != SJ__NONE && !c->key_press) {
         sj__w_drag(c, c->active);
         sj__set_hot(c, h == c->active ? h : SJ__NONE);
     } else {
         sj__set_hot(c, h);
     }
+    if (c->hot != SJ__NONE) sj__w_hover(c, c->hot);
 }
 
 /* Next (dir > 0) or previous Tab stop in document order, wrapping. */
@@ -1899,6 +2133,13 @@ void sj_push_mouse_button(sj_ctx *c, int16_t x, int16_t y, int button, int down,
         c->click_time = now; c->click_x = x; c->click_y = y;
         sj__cancel_key_press(c);
         if (c->active != SJ__NONE) return;           /* already captured */
+#ifndef SJ_NO_LIST
+        if (c->popup != SJ__NONE) {                  /* a press anywhere ends the popup */
+            if (sj__in_rect(c->popup_r, x, y)) sj__popup_pick(c, sj__popup_row_at(c, x, y));
+            else sj__popup_close(c);
+            return;
+        }
+#endif
         h = sj__hit(c, x, y);
         if (h == SJ__NONE || sj__disabled(c, h)) return;
         if (sj__traits(c->desc[h].kind) & SJ__T_FOCUS) sj__set_focus(c, h, 0);
@@ -1916,6 +2157,25 @@ void sj_push_mouse_button(sj_ctx *c, int16_t x, int16_t y, int button, int down,
         sj__w_release(c, a, sj__hit(c, x, y) == a);
         sj__set_hot(c, sj__hit(c, x, y));
     }
+}
+
+/* The innermost widget under the pointer that can still scroll takes it. */
+void sj_push_wheel(sj_ctx *c, int dx, int dy)
+{
+    uint16_t h;
+    if (!c || !c->n || (!dx && !dy)) return;
+    sj__flush_move(c);
+    if (!c->mouse_in || c->active != SJ__NONE) return;
+#ifndef SJ_NO_LIST
+    if (c->popup != SJ__NONE) {
+        if (sj__in_rect(c->popup_r, c->mx, c->my)) sj__popup_wheel(c, dy);
+        c->move_pending = 1;
+        return;
+    }
+#endif
+    for (h = sj__hit(c, c->mx, c->my); h != SJ__NONE; h = c->desc[h].parent)
+        if (!sj__disabled(c, h) && sj__w_wheel(c, h, dx, dy)) break;
+    c->move_pending = 1;
 }
 
 void sj_push_key(sj_ctx *c, int key, int mods, int state)
@@ -1963,6 +2223,9 @@ void sj_push_focus(sj_ctx *c, int focused)
         if (focused) sj__edit_wake(c);
     }
     if (focused) return;
+#ifndef SJ_NO_LIST
+    sj__popup_close(c);
+#endif
     if (c->active != SJ__NONE) {             /* window lost the focus mid-press */
         uint16_t a = c->active;
         int keyed = c->key_press;
@@ -2173,6 +2436,12 @@ static int sj__is_container(unsigned kind)
     return (sj__traits(kind) & SJ__T_CONTAINER) != 0;
 }
 
+/* Containers that stack their children: row-wise or column-wise. */
+static int sj__is_row(const sj_node_desc *d)
+{
+    return d->kind == SJ_K_ROW || (d->kind == SJ_K_RADIOGROUP && (d->flags & SJ_F_ROW));
+}
+
 /* min (k = 0) or max (k = 2) along an axis (0 = x, 1 = y), physical px */
 static int sj__minmax(const sj_ctx *c, unsigned i, int k, int axis, int none)
 {
@@ -2188,8 +2457,16 @@ static void sj__measure(sj_ctx *c, unsigned i)
     const sj_node_desc *d = &c->desc[i];
     sj__node *N = &c->nodes[i];
     int w = 0, h = 0;
+#ifndef SJ_NO_SCROLL
+    if (d->kind == SJ_K_SCROLL) sj__scroll_measure(c, i, &w, &h);
+    else
+#endif
+#ifndef SJ_NO_TABS
+    if (d->kind == SJ_K_TABS) sj__tabs_measure(c, i, &w, &h);
+    else
+#endif
     if (sj__is_container(d->kind)) {
-        int row = d->kind == SJ_K_ROW, main = 0, cross = 0, k = 0;
+        int row = sj__is_row(d), main = 0, cross = 0, k = 0;
         unsigned j;
         for (j = i + 1; j < d->end; j = c->desc[j].end) {
             const sj__node *C = &c->nodes[j];
@@ -2265,7 +2542,7 @@ static void sj__arrange(sj_ctx *c, unsigned i)
 {
     const sj_node_desc *d = &c->desc[i];
     const sj__node *N = &c->nodes[i];
-    int row = d->kind == SJ_K_ROW;
+    int row = sj__is_row(d);
     int x0 = N->x + sj__px(c, d->pad[3]), y0 = N->y + sj__px(c, d->pad[0]);
     int iw = SJ__MAX(N->w - sj__px(c, d->pad[1]) - sj__px(c, d->pad[3]), 0);
     int ih = SJ__MAX(N->h - sj__px(c, d->pad[0]) - sj__px(c, d->pad[2]), 0);
@@ -2344,8 +2621,17 @@ static void sj__layout(sj_ctx *c)
             continue;
         }
         if (N->dirty & SJ__D_ARRANGE) {
+            unsigned kind = c->desc[i].kind;
             N->dirty &= (uint8_t)~SJ__D_ARRANGE;
-            if (sj__is_container(c->desc[i].kind)) {
+            if (sj__is_container(kind)) {
+#ifndef SJ_NO_SCROLL
+                if (kind == SJ_K_SCROLL) sj__scroll_arrange(c, i);
+                else
+#endif
+#ifndef SJ_NO_TABS
+                if (kind == SJ_K_TABS) sj__tabs_arrange(c, i);
+                else
+#endif
                 sj__arrange(c, i);
                 c->stats.arranged++;
             }
@@ -2562,6 +2848,26 @@ static void sj__raster_icon(sj_ctx *c, const sj__cmd *k)
     }
 }
 
+#ifndef SJ_NO_IMAGE
+/* Nearest-neighbour scaled to the command's rect, straight alpha. */
+static void sj__raster_image(sj_ctx *c, const sj__cmd *k, const sj_image *img)
+{
+    sj_rect r;
+    int x, y;
+    if (!sj__clip_cmd(c, k, &r) || img->w <= 0 || img->h <= 0) return;
+    for (y = r.y; y < r.y + r.h; y++) {
+        const uint32_t *row = img->pixels + (size_t)((int64_t)(y - k->y) * img->h / k->h) * (size_t)img->stride;
+        sj__pixel *p = sj__pixel_at(c, r.x, y);
+        for (x = r.x; x < r.x + r.w; x++, p++) {
+            uint32_t s = row[(int64_t)(x - k->x) * img->w / k->w];
+            unsigned a = s >> 24;
+            if (a == 255) *p = s & 0x00FFFFFFu;
+            else if (a) *p = sj__blend(*p, s, sj__a256(a));
+        }
+    }
+}
+#endif
+
 static void sj__raster_clip(sj_ctx *c, const sj__cmd *k)
 {
     sj__raster *R = &c->r;
@@ -2592,6 +2898,9 @@ static void sj__dl_flush(sj_ctx *c)
         case SJ__OP_BORDER: sj__raster_round(c, k, k->b); break;
         case SJ__OP_TEXT:   sj__raster_text(c, k, &c->dl[i + 1].text); i++; break;
         case SJ__OP_ICON:   sj__raster_icon(c, k); break;
+#ifndef SJ_NO_IMAGE
+        case SJ__OP_IMAGE:  sj__raster_image(c, k, c->dl[i + 1].img); i++; break;
+#endif
         default:            sj__raster_clip(c, k); break;
         }
         i++;
@@ -2662,6 +2971,15 @@ static void sj__dl_icon(sj_ctx *c, sj_rect r, int icon, uint32_t color)
     k->c = color;
 }
 
+#ifndef SJ_NO_IMAGE
+static void sj__dl_image(sj_ctx *c, sj_rect r, const sj_image *img)
+{
+    sj__cmd *k;
+    if (!img || !img->pixels || r.w <= 0 || r.h <= 0 || !(k = sj__dl_add(c, SJ__OP_IMAGE, r, 2, 1))) return;
+    ((sj__slot *)(void *)k)[1].img = img;
+}
+#endif
+
 static void sj__dl_clip_push(sj_ctx *c, sj_rect r) { sj__dl_add(c, SJ__OP_CLIP_PUSH, r, 1, 0); }
 
 static void sj__dl_clip_pop(sj_ctx *c)
@@ -2689,13 +3007,49 @@ static void sj__render(sj_ctx *c)
         c->r.clip = R;
         c->r.depth = 0;
         c->r.overflow = 0;
+#ifndef SJ_NO_SCROLL
+        int depth = 0;
+        uint16_t open[SJ__SCROLL_NEST];           /* scroll areas being drawn, innermost last */
+        sj_rect cull[SJ__SCROLL_NEST + 1];
+        cull[0] = R;
+#endif
         while (i < c->n) {
             sj_rect b;
+#ifndef SJ_NO_SCROLL
+            while (depth && i >= c->desc[open[depth - 1]].end) {
+                sj__dl_clip_pop(c);
+                c->dl_cull = cull[--depth];
+                sj__scroll_bars(c, open[depth]);
+            }
+#endif
             if (c->nodes[i].state & SJ__S_HIDDEN) { i = c->desc[i].end; continue; }
-            b = sj__intersect(sj__inflate(sj__node_rect(c, i), out), R);
+            b = sj__intersect(sj__inflate(sj__node_rect(c, i), out), c->dl_cull);
             if (b.w > 0 && b.h > 0) sj__w_draw(c, i);
+#ifndef SJ_NO_SCROLL
+            if (c->desc[i].kind == SJ_K_SCROLL) {
+                sj_rect v = sj__intersect(sj__scroll_view(c, i), c->dl_cull);
+                if (v.w <= 0 || v.h <= 0 || depth == SJ__SCROLL_NEST) {
+                    if (b.w > 0 && b.h > 0) sj__scroll_bars(c, i);
+                    i = c->desc[i].end;
+                    continue;
+                }
+                sj__dl_clip_push(c, v);
+                open[depth++] = (uint16_t)i;
+                cull[depth] = c->dl_cull = v;
+            }
+#endif
             i++;
         }
+#ifndef SJ_NO_SCROLL
+        while (depth) {
+            sj__dl_clip_pop(c);
+            c->dl_cull = cull[--depth];
+            sj__scroll_bars(c, open[depth]);
+        }
+#endif
+#ifndef SJ_NO_LIST
+        if (c->popup != SJ__NONE) sj__popup_draw(c);
+#endif
         sj__dl_flush(c);
         c->stats.rects++;
         c->stats.pixels += (unsigned long)sj__area(R);
@@ -2722,6 +3076,7 @@ static const sj__theme sj__washi = {
         { SJ__WHITE,    0, 0, SJ__INK, 0xFFBDB9B0u, SJ__ACCENT, SJ__WHITE, 14, 0, 6, 4, 1, 0, 0, 0 },
         { 0xFFD9D6CFu,  0, 0, SJ__INK, 0xFFBDB9B0u, SJ__ACCENT, SJ__WHITE, 14, 0, 6, 2, 1, 0, 0, 0 },
         { SJ__WHITE,    0, 0, SJ__INK, 0xFFBDB9B0u, SJ__ACCENT, SJ__WHITE, 14, 8, 6, 5, 1, 0, 0, 0 },
+        { SJ__WHITE,    0, 0, SJ__INK, 0xFFBDB9B0u, SJ__ACCENT, SJ__WHITE, 14, 8, 0, 5, 1, 0, 0, 0 },
     },
     {
         { 0, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } },
@@ -2749,6 +3104,15 @@ static unsigned sj__traits(unsigned kind)
         SJ__T_FOCUS | SJ__T_HOVER | SJ__T_CAPTURE | SJ__T_INT,
         SJ__T_FOCUS | SJ__T_HOVER | SJ__T_CAPTURE | SJ__T_INT,
         SJ__T_FOCUS | SJ__T_CAPTURE | SJ__T_TEXT,
+        SJ__T_CONTAINER | SJ__T_FOCUS | SJ__T_INT,                       /* radio group */
+        SJ__T_HOVER | SJ__T_CAPTURE,                                      /* radio */
+        0,                                                                /* separator */
+        SJ__T_CONTAINER | SJ__T_CAPTURE,                                  /* scroll: its bars */
+        SJ__T_FOCUS | SJ__T_HOVER | SJ__T_CAPTURE | SJ__T_INT,            /* list */
+        SJ__T_FOCUS | SJ__T_HOVER | SJ__T_CAPTURE | SJ__T_INT,            /* dropdown */
+        SJ__T_CONTAINER | SJ__T_FOCUS | SJ__T_HOVER | SJ__T_CAPTURE | SJ__T_INT, /* tabs */
+        SJ__T_CONTAINER,                                                  /* tab */
+        0,                                                                /* image */
     };
     return kind < SJ_K_COUNT ? t[kind] : 0;
 }
@@ -2768,11 +3132,26 @@ static uint32_t sj__mix(uint32_t c, uint32_t t, int k)
     return out;
 }
 
+static void sj__style_fields(sj__style *s, const sj__style *f, unsigned m)
+{
+    if (m & SJ__SF_BG) s->bg = f->bg;
+    if (m & SJ__SF_FG) s->fg = f->fg;
+    if (m & SJ__SF_BORDER) s->border = f->border;
+    if (m & SJ__SF_FONT_SIZE) s->font_size = f->font_size;
+    if (m & SJ__SF_BORDER_W) s->border_w = f->border_w;
+    if (m & SJ__SF_HOVER) s->bg_hover = f->bg_hover;
+    if (m & SJ__SF_PRESS) s->bg_press = f->bg_press;
+    if (m & SJ__SF_ACCENT) s->accent = f->accent;
+    if (m & SJ__SF_PAD) { s->pad_x = f->pad_x; s->pad_y = f->pad_y; }
+    if (m & SJ__SF_RADIUS) s->radius = f->radius;
+}
+
+static void sj__style_apply(sj__style *s, const sj__variant *v) { sj__style_fields(s, &v->s, v->mask); }
+
 /* Resolved once per (kind, variant) and kept in the context. */
 static const sj__style *sj__style_get(sj_ctx *c, unsigned kind, unsigned variant)
 {
     const sj__theme *th = c->theme;
-    const sj__variant *v = &th->variant[variant];
     sj__style *s;
     uint32_t base;
     int k;
@@ -2784,11 +3163,19 @@ static const sj__style *sj__style_get(sj_ctx *c, unsigned kind, unsigned variant
     if (k == SJ_MAX_STYLES) k = SJ_MAX_STYLES - 1;
     s = &c->styles[k];
     *s = th->kind[kind];
-    if (v->mask & SJ__SF_BG) s->bg = v->s.bg;
-    if (v->mask & SJ__SF_FG) s->fg = v->s.fg;
-    if (v->mask & SJ__SF_BORDER) s->border = v->s.border;
-    if (v->mask & SJ__SF_FONT_SIZE) s->font_size = v->s.font_size;
-    if (v->mask & SJ__SF_BORDER_W) s->border_w = v->s.border_w;
+    if (variant >= SJ_STYLE_COUNT) {               /* a .sj style on its built-in base */
+        const sj_style_desc *u = &c->user_styles[variant - SJ_STYLE_COUNT];
+        sj__style f;
+        unsigned m = u->set;
+        sj__style_apply(s, &th->variant[u->base < SJ_STYLE_COUNT ? u->base : 0]);
+        memset(&f, 0, sizeof f);
+        f.bg = u->bg; f.bg_hover = u->bg_hover; f.bg_press = u->bg_press; f.fg = u->fg;
+        f.border = u->border; f.accent = u->accent; f.font_size = u->font_size;
+        f.pad_x = u->pad_x; f.pad_y = u->pad_y; f.radius = u->radius; f.border_w = u->border_w;
+        sj__style_fields(s, &f, m);
+    } else {
+        sj__style_apply(s, &th->variant[variant]);
+    }
     base = (s->bg >> 24) ? s->bg : th->window_bg;
     if (!s->bg_hover) s->bg_hover = sj__mix(base, th->ink, th->hover_k);
     if (!s->bg_press) s->bg_press = sj__mix(base, th->ink, th->press_k);
@@ -2807,6 +3194,9 @@ static const sj__style *sj__style_of(sj_ctx *c, unsigned i)
     case SJ_K_CHECKBOX:  kind = SJ__SK_CHECK; break;
     case SJ_K_SLIDER:    kind = SJ__SK_SLIDER; break;
     case SJ_K_TEXTFIELD: kind = SJ__SK_TEXTFIELD; break;
+    case SJ_K_RADIO:     kind = SJ__SK_CHECK; break;
+    case SJ_K_LIST:      kind = SJ__SK_LIST; break;
+    case SJ_K_DROPDOWN:  kind = SJ__SK_BUTTON; break;
     default:             kind = SJ__SK_LABEL; break;
     }
     if (!variant && (d->flags & SJ_F_DEFAULT)) variant = SJ_STYLE_PRIMARY;
@@ -2864,6 +3254,8 @@ static void sj__draw_line(sj_ctx *c, sj_rect r, int px, int x, uint32_t color, c
 
 /* ---- slider ---------------------------------------------------------------- */
 
+#ifndef SJ_NO_SLIDER
+
 typedef struct sj__range { int min, max, step; } sj__range;
 
 static sj__range sj__slider_range(const sj_ctx *c, unsigned i)
@@ -2913,7 +3305,7 @@ static void sj__slider_set(sj_ctx *c, unsigned i, int v)
 static int sj__slider_value_at(const sj_ctx *c, unsigned i, int x)
 {
     sj__range r = sj__slider_range(c, i);
-    const sj__ext_value *e = (const sj__ext_value *)(const void *)(c->ext + (size_t)c->nodes[i].ext * 4);
+    const sj__ext_value *e = SJ__EXT(c, i, const sj__ext_value);
     int thumb, span, p;
     int64_t steps, k, v;
     sj__slider_geom(c, i, &thumb, &span);
@@ -2950,6 +3342,851 @@ static int sj__slider_key(sj_ctx *c, unsigned i, int key)
     if (old != (int)v) sj__emit_from(c, i, SJ_SUBMIT, (int)v);
     return 1;
 }
+#endif
+/* ---- src/choice.c ---- */
+/* Widgets that pick one of several: radio group, list, dropdown (and its
+   popup), tabs. Plus the scroll bar shared with the scroll area. */
+
+/* ---- scroll bar --------------------------------------------------------------- */
+
+#if !defined(SJ_NO_SCROLL) || !defined(SJ_NO_LIST)
+/* Thumb along a track of len px showing view of content px, scrolled by off. */
+static void sj__thumb(const sj_ctx *c, int len, int32_t view, int32_t content, int32_t off,
+                      int *pos, int *size)
+{
+    int min = SJ__MIN(len, sj__px(c, SJ__BAR_MIN));
+    *size = content > view ? SJ__MAX(min, (int)((int64_t)len * view / content)) : len;
+    *pos = content > view ? (int)((int64_t)(len - *size) * off / (content - view)) : 0;
+}
+
+static int32_t sj__thumb_off(int len, int size, int32_t view, int32_t content, int p)
+{
+    if (len <= size || content <= view) return 0;
+    p = p < 0 ? 0 : p > len - size ? len - size : p;
+    return (int32_t)((int64_t)p * (content - view) / (len - size));
+}
+
+static void sj__bar_draw(sj_ctx *c, sj_rect track, int vertical, int32_t view, int32_t content,
+                         int32_t off)
+{
+    int pos, size, in = SJ__MAX(1, sj__px(c, 2));
+    sj_rect t = track;
+    if (content <= view) return;
+    sj__thumb(c, vertical ? track.h : track.w, view, content, off, &pos, &size);
+    if (vertical) { t.y = sj__c16(track.y + pos); t.h = sj__c16(size); }
+    else          { t.x = sj__c16(track.x + pos); t.w = sj__c16(size); }
+    t = sj__inflate(t, -in);
+    sj__dl_rrect(c, t, SJ__MIN(t.w, t.h) / 2, (c->theme->muted & 0xFFFFFFu) | 0x99000000u);
+}
+#endif
+
+/* ---- radio --------------------------------------------------------------------- */
+
+#ifndef SJ_NO_RADIO
+/* Its value arg, else its place among the group's radios. */
+static int sj__radio_value(const sj_ctx *c, unsigned r)
+{
+    const sj_node_desc *d = &c->desc[r];
+    unsigned a = (d->flags & SJ_F_MINMAX) ? 4u : 0u, j;
+    int k = 0;
+    if (d->nargs > a) return (int)c->args[d->args + a];
+    for (j = d->parent + 1u; j < r; j = c->desc[j].end) k += c->desc[j].kind == SJ_K_RADIO;
+    return k;
+}
+
+/* The radio that shows the group's focus: the checked one, else the first enabled. */
+static unsigned sj__radio_focus_item(const sj_ctx *c, unsigned g)
+{
+    unsigned j, first = SJ__NONE;
+    int v = *sj__value_ptr((sj_ctx *)c, g);
+    for (j = g + 1; j < c->desc[g].end; j = c->desc[j].end) {
+        if (c->desc[j].kind != SJ_K_RADIO || sj__disabled(c, j) || (c->nodes[j].state & SJ__S_HIDDEN))
+            continue;
+        if (sj__radio_value(c, j) == v) return j;
+        if (first == SJ__NONE) first = j;
+    }
+    return first;
+}
+
+static void sj__radio_set(sj_ctx *c, unsigned g, int v)
+{
+    int *p = sj__value_ptr(c, g);
+    unsigned j;
+    if (*p == v) return;
+    *p = v;
+    for (j = g + 1; j < c->desc[g].end; j = c->desc[j].end) sj__mark(c, j, SJ__D_PAINT);
+    sj__emit_from(c, g, SJ_CHANGE, v);
+}
+
+static int sj__radio_key(sj_ctx *c, unsigned g, int key)
+{
+    unsigned cur = sj__radio_focus_item(c, g), j, prev = SJ__NONE, next = SJ__NONE, first = SJ__NONE, last = SJ__NONE;
+    int seen = 0;
+    if (cur == SJ__NONE) return 0;
+    for (j = g + 1; j < c->desc[g].end; j = c->desc[j].end) {
+        if (c->desc[j].kind != SJ_K_RADIO || sj__disabled(c, j) || (c->nodes[j].state & SJ__S_HIDDEN))
+            continue;
+        if (first == SJ__NONE) first = j;
+        last = j;
+        if (j == cur) seen = 1;
+        else if (!seen) prev = j;
+        else if (next == SJ__NONE) next = j;
+    }
+    switch (key) {
+    case SJ_KEY_UP: case SJ_KEY_LEFT:    j = prev != SJ__NONE ? prev : last; break;
+    case SJ_KEY_DOWN: case SJ_KEY_RIGHT: j = next != SJ__NONE ? next : first; break;
+    case SJ_KEY_SPACE:                   j = cur; break;
+    default: return 0;
+    }
+    sj__radio_set(c, g, sj__radio_value(c, j));
+    return 1;
+}
+#endif
+
+/* ---- items of a list or dropdown --------------------------------------------- */
+
+#ifndef SJ_NO_LIST
+static unsigned sj__items_arg(const sj_ctx *c, unsigned i)
+{
+    const sj_node_desc *d = &c->desc[i];
+    return ((d->flags & SJ_F_MINMAX) ? 4u : 0u) + (d->kind == SJ_K_LIST);
+}
+
+static int sj__item_count(const sj_ctx *c, unsigned i)
+{
+    const sj__ext_list *e = SJ__EXT(c, i, const sj__ext_list);
+    unsigned a = sj__items_arg(c, i);
+    if (e->items) return e->count;
+    return c->desc[i].nargs > a ? (int)(c->desc[i].nargs - a) : 0;
+}
+
+static const char *sj__item_text(const sj_ctx *c, unsigned i, int k, int *len)
+{
+    const sj__ext_list *e = SJ__EXT(c, i, const sj__ext_list);
+    const char *s;
+    if (e->items) s = e->items[k] ? e->items[k] : "";
+    else s = c->strings + c->args[c->desc[i].args + sj__items_arg(c, i) + (unsigned)k];
+    *len = (int)strlen(s);
+    return s;
+}
+
+static int sj__row_h(const sj_ctx *c, const sj__style *s)
+{
+    return sj__line_height(c, sj__fpx(c, s)) + 2 * sj__px(c, SJ__ROW_PAD);
+}
+
+/* Rows of a list or popup inside in, scrolled by top. mark is the row drawn
+   in the accent (strong) or selection color; hover gets the hover color. */
+static void sj__rows_draw(sj_ctx *c, unsigned i, const sj__style *s, sj_rect in, int32_t top,
+                          int mark, int strong, int hover)
+{
+    int rh = sj__row_h(c, s), n = sj__item_count(c, i), fp = sj__fpx(c, s), k, len;
+    int px = sj__px(c, s->pad_x);
+    k = (int)(top / rh);
+    sj__dl_clip_push(c, in);
+    for (; k < n; k++) {
+        sj_rect row = in;
+        const char *t;
+        int y = in.y + (int)((int64_t)k * rh - top);
+        if (y >= in.y + in.h) break;
+        row.y = sj__c16(y);
+        row.h = sj__c16(rh);
+        if (k == mark) sj__dl_rect(c, row, strong ? s->accent : sj__mix(s->bg, s->accent, 72));
+        else if (k == hover) sj__dl_rect(c, row, s->bg_hover);
+        t = sj__item_text(c, i, k, &len);
+        sj__draw_line(c, row, fp, row.x + px, k == mark && strong ? s->accent_fg : s->fg, t, len);
+    }
+    sj__dl_clip_pop(c);
+}
+
+/* ---- list ------------------------------------------------------------------------- */
+
+typedef struct sj__lgeo {
+    sj_rect in, rows, bar;            /* rows: in without the bar */
+    int rh, n;
+    int32_t content;
+} sj__lgeo;
+
+static void sj__list_geo(sj_ctx *c, unsigned i, sj__lgeo *g)
+{
+    const sj__style *s = sj__style_of(c, i);
+    g->in = sj__inflate(sj__node_rect(c, i), -sj__pxb(c, s->border_w));
+    g->rh = sj__row_h(c, s);
+    g->n = sj__item_count(c, i);
+    g->content = (int32_t)g->n * g->rh;
+    g->rows = g->bar = g->in;
+    g->bar.w = 0;
+    if (g->content > g->in.h) {
+        g->bar.w = sj__c16(sj__px(c, SJ__BAR_W));
+        g->rows.w = sj__c16(g->in.w - g->bar.w);
+        g->bar.x = sj__c16(g->rows.x + g->rows.w);
+    }
+}
+
+static void sj__list_scroll(sj_ctx *c, unsigned i, const sj__lgeo *g, int32_t top)
+{
+    sj__ext_list *e = SJ__EXT(c, i, sj__ext_list);
+    int32_t max = SJ__MAX(0, g->content - g->in.h);
+    top = top < 0 ? 0 : top > max ? max : top;
+    if (top == e->top) return;
+    e->top = top;
+    sj__mark(c, i, SJ__D_PAINT);
+}
+
+static void sj__list_select(sj_ctx *c, unsigned i, int row)
+{
+    sj__lgeo g;
+    sj__ext_list *e = SJ__EXT(c, i, sj__ext_list);
+    int *v = sj__value_ptr(c, i);
+    int32_t y;
+    sj__list_geo(c, i, &g);
+    if (row < 0 || row >= g.n) return;
+    y = (int32_t)row * g.rh;
+    if (y < e->top) sj__list_scroll(c, i, &g, y);
+    else if (y + g.rh > e->top + g.in.h) sj__list_scroll(c, i, &g, y + g.rh - g.in.h);
+    if (*v == row) return;
+    *v = row;
+    sj__mark(c, i, SJ__D_PAINT);
+    sj__emit_from(c, i, SJ_CHANGE, row);
+}
+
+static int sj__list_row_at(sj_ctx *c, unsigned i, const sj__lgeo *g, int y)
+{
+    int32_t k = (y - g->in.y + SJ__EXT(c, i, sj__ext_list)->top) / g->rh;
+    return k < 0 ? 0 : k >= g->n ? g->n - 1 : (int)k;
+}
+
+static void sj__list_press(sj_ctx *c, unsigned i)
+{
+    sj__ext_list *e = SJ__EXT(c, i, sj__ext_list);
+    sj__lgeo g;
+    sj__list_geo(c, i, &g);
+    e->grab = -1;
+    if (g.bar.w && c->mx >= g.bar.x) {
+        int pos, size;
+        sj__thumb(c, g.bar.h, g.in.h, g.content, e->top, &pos, &size);
+        if (c->my >= g.bar.y + pos && c->my < g.bar.y + pos + size) e->grab = (int16_t)(c->my - g.bar.y - pos);
+        else sj__list_scroll(c, i, &g, e->top + (c->my < g.bar.y + pos ? -g.in.h : g.in.h));
+        return;
+    }
+    if (!g.n || c->my - g.in.y + e->top >= g.content) return;
+    sj__list_select(c, i, sj__list_row_at(c, i, &g, c->my));
+    if (c->clicks == 2) sj__emit_from(c, i, SJ_SUBMIT, *sj__value_ptr(c, i));
+}
+
+static void sj__list_drag(sj_ctx *c, unsigned i)
+{
+    sj__ext_list *e = SJ__EXT(c, i, sj__ext_list);
+    sj__lgeo g;
+    sj__list_geo(c, i, &g);
+    if (e->grab >= 0) {
+        int pos, size;
+        sj__thumb(c, g.bar.h, g.in.h, g.content, e->top, &pos, &size);
+        sj__list_scroll(c, i, &g, sj__thumb_off(g.bar.h, size, g.in.h, g.content, c->my - g.bar.y - e->grab));
+    } else if (g.n && c->clicks == 1) {
+        sj__list_select(c, i, sj__list_row_at(c, i, &g, c->my));
+    }
+}
+
+static int sj__list_key(sj_ctx *c, unsigned i, int key)
+{
+    sj__lgeo g;
+    int cur = *sj__value_ptr(c, i), page;
+    sj__list_geo(c, i, &g);
+    page = SJ__MAX(1, g.in.h / g.rh - 1);
+    switch (key) {
+    case SJ_KEY_UP:        cur = cur < 0 ? 0 : cur - 1; break;
+    case SJ_KEY_DOWN:      cur = cur + 1; break;
+    case SJ_KEY_PAGE_UP:   cur -= page; break;
+    case SJ_KEY_PAGE_DOWN: cur = cur < 0 ? page : cur + page; break;
+    case SJ_KEY_HOME:      cur = 0; break;
+    case SJ_KEY_END:       cur = g.n - 1; break;
+    case SJ_KEY_ENTER:
+        if (cur >= 0 && cur < g.n) sj__emit_from(c, i, SJ_SUBMIT, cur);
+        return 1;
+    default: return 0;
+    }
+    if (g.n) sj__list_select(c, i, cur < 0 ? 0 : cur >= g.n ? g.n - 1 : cur);
+    return 1;
+}
+
+static int sj__list_wheel(sj_ctx *c, unsigned i, int dy)
+{
+    sj__ext_list *e = SJ__EXT(c, i, sj__ext_list);
+    int32_t old = e->top;
+    sj__lgeo g;
+    sj__list_geo(c, i, &g);
+    sj__list_scroll(c, i, &g, e->top + (int32_t)dy * SJ__WHEEL_LINES * g.rh / 120);
+    return e->top != old;
+}
+
+/* Hover follows the pointer row by row: only a row change repaints. */
+static void sj__list_hover(sj_ctx *c, unsigned i)
+{
+    sj__ext_list *e = SJ__EXT(c, i, sj__ext_list);
+    sj__lgeo g;
+    int h = -1;
+    sj__list_geo(c, i, &g);
+    if (c->mouse_in && sj__in_rect(g.rows, c->mx, c->my) && c->my - g.in.y + e->top < g.content)
+        h = sj__list_row_at(c, i, &g, c->my);
+    if (h == e->hover) return;
+    e->hover = (int16_t)h;
+    sj__mark(c, i, SJ__D_PAINT);
+}
+
+static void sj__list_draw(sj_ctx *c, unsigned i, const sj__style *s, unsigned vs)
+{
+    const sj__ext_list *e = SJ__EXT(c, i, const sj__ext_list);
+    sj_rect r = sj__node_rect(c, i);
+    int rad = sj__px(c, s->radius);
+    sj__lgeo g;
+    sj__list_geo(c, i, &g);
+    sj__dl_rrect(c, r, rad, (vs & SJ__VS_DISABLED) ? c->theme->disabled_bg : s->bg);
+    sj__rows_draw(c, i, s, g.rows, e->top, *sj__value_ptr(c, i), c->focus == i,
+                  c->hot == i ? e->hover : -1);
+    if (g.bar.w) sj__bar_draw(c, g.bar, 1, g.in.h, g.content, e->top);
+    if (!g.n && c->desc[i].text != SJ__NONE) {
+        const char *t = c->strings + c->desc[i].text;
+        sj_rect top = g.in;
+        top.h = sj__c16(g.rh);
+        sj__draw_line(c, top, sj__fpx(c, s), top.x + sj__px(c, s->pad_x), c->theme->placeholder,
+                      t, (int)strlen(t));
+    }
+    sj__dl_border(c, r, rad, sj__pxb(c, s->border_w), c->focus == i ? s->accent : s->border);
+    if (vs & SJ__VS_RING) sj__draw_ring(c, r, rad);
+}
+
+/* ---- dropdown and its popup ------------------------------------------------------- */
+
+static const sj__style *sj__popup_style(sj_ctx *c) { return sj__style_get(c, SJ__SK_LIST, 0); }
+
+static void sj__popup_damage(sj_ctx *c)
+{
+    sj__damage(c, sj__inflate(c->popup_r, sj__px(c, 3)));
+}
+
+static void sj__popup_close(sj_ctx *c)
+{
+    if (c->popup == SJ__NONE) return;
+    sj__popup_damage(c);
+    sj__mark(c, c->popup, SJ__D_PAINT);
+    c->popup = SJ__NONE;
+}
+
+/* Scrolls the popup so row k shows. */
+static void sj__popup_show_row(sj_ctx *c, int k)
+{
+    int rh = sj__row_h(c, sj__popup_style(c)), view = c->popup_r.h - 2 * sj__pxb(c, sj__popup_style(c)->border_w);
+    if ((int32_t)k * rh < c->popup_top) c->popup_top = (int32_t)k * rh;
+    if ((int32_t)(k + 1) * rh > c->popup_top + view) c->popup_top = (int32_t)(k + 1) * rh - view;
+}
+
+/* Below the dropdown, or above when only that fits; never outside the window. */
+static void sj__popup_open(sj_ctx *c, unsigned i)
+{
+    const sj__style *s = sj__popup_style(c);
+    sj_rect r = sj__node_rect(c, i), p;
+    int n = sj__item_count(c, i), rh = sj__row_h(c, s), bw = sj__pxb(c, s->border_w), k, len;
+    int w = r.w, h, gap = sj__px(c, 2), below, above, sel = *sj__value_ptr(c, i);
+    if (n <= 0) return;
+    for (k = 0; k < n && k < 64; k++) {
+        const char *t = sj__item_text(c, i, k, &len);
+        w = SJ__MAX(w, sj__text_width(c, sj__fpx(c, s), t, len) + 2 * sj__px(c, s->pad_x) + 2 * bw +
+                       sj__px(c, SJ__BAR_W));
+    }
+    h = SJ__MIN(n, SJ__POPUP_ROWS) * rh + 2 * bw;
+    below = c->win_h - (r.y + r.h + gap);
+    above = r.y - gap;
+    if (h > below && (h <= above || above > below)) h = SJ__MIN(h, above);
+    else h = SJ__MIN(h, below);
+    p.x = sj__c16(SJ__MAX(0, SJ__MIN(r.x, c->win_w - w)));
+    p.y = sj__c16(h <= below ? r.y + r.h + gap : r.y - gap - h);
+    p.w = sj__c16(SJ__MIN(w, c->win_w));
+    p.h = sj__c16(h);
+    c->popup = (uint16_t)i;
+    c->popup_r = p;
+    c->popup_top = 0;
+    c->popup_hover = (int16_t)(sel >= 0 && sel < n ? sel : 0);
+    sj__popup_show_row(c, c->popup_hover);
+    sj__popup_damage(c);
+    sj__mark(c, i, SJ__D_PAINT);
+}
+
+static int sj__popup_geo(sj_ctx *c, sj__lgeo *g)
+{
+    const sj__style *s = sj__popup_style(c);
+    g->in = sj__inflate(c->popup_r, -sj__pxb(c, s->border_w));
+    g->rh = sj__row_h(c, s);
+    g->n = sj__item_count(c, c->popup);
+    g->content = (int32_t)g->n * g->rh;
+    g->rows = g->bar = g->in;
+    g->bar.w = 0;
+    if (g->content > g->in.h) {
+        g->bar.w = sj__c16(sj__px(c, SJ__BAR_W));
+        g->rows.w = sj__c16(g->in.w - g->bar.w);
+        g->bar.x = sj__c16(g->rows.x + g->rows.w);
+    }
+    return g->n;
+}
+
+static void sj__popup_pick(sj_ctx *c, int k)
+{
+    unsigned i = c->popup;
+    int *v = sj__value_ptr(c, i);
+    sj__popup_close(c);
+    if (k < 0 || k >= sj__item_count(c, i) || *v == k) return;
+    *v = k;
+    sj__emit_from(c, i, SJ_CHANGE, k);
+}
+
+static int sj__popup_row_at(sj_ctx *c, int x, int y)
+{
+    sj__lgeo g;
+    if (!sj__popup_geo(c, &g) || !sj__in_rect(g.rows, x, y)) return -1;
+    return (int)((y - g.in.y + c->popup_top) / g.rh);
+}
+
+static void sj__popup_move(sj_ctx *c)
+{
+    int k = sj__popup_row_at(c, c->mx, c->my);
+    if (k < 0 || k >= sj__item_count(c, c->popup) || k == c->popup_hover) return;
+    c->popup_hover = (int16_t)k;
+    sj__popup_damage(c);
+}
+
+static void sj__popup_wheel(sj_ctx *c, int dy)
+{
+    sj__lgeo g;
+    int32_t top;
+    sj__popup_geo(c, &g);
+    top = c->popup_top + (int32_t)dy * SJ__WHEEL_LINES * g.rh / 120;
+    top = SJ__MAX(0, SJ__MIN(top, g.content - g.in.h));
+    if (top == c->popup_top) return;
+    c->popup_top = top;
+    sj__popup_damage(c);
+}
+
+static void sj__popup_draw(sj_ctx *c)
+{
+    const sj__style *s = sj__popup_style(c);
+    sj_rect r = c->popup_r, sh = r;
+    int rad = sj__px(c, s->radius);
+    sj__lgeo g;
+    sj__popup_geo(c, &g);
+    sh.y = sj__c16(sh.y + sj__px(c, 2));
+    sj__dl_rrect(c, sj__inflate(sh, sj__px(c, 1)), rad + 1, 0x22000000u);
+    sj__dl_rrect(c, r, rad, s->bg);
+    sj__rows_draw(c, c->popup, s, g.rows, c->popup_top, c->popup_hover, 1, -1);
+    if (g.bar.w) sj__bar_draw(c, g.bar, 1, g.in.h, g.content, c->popup_top);
+    sj__dl_border(c, r, rad, sj__pxb(c, s->border_w), s->border);
+}
+
+static int sj__dropdown_key(sj_ctx *c, unsigned i, int key, int mods, int repeat)
+{
+    int n = sj__item_count(c, i), *v = sj__value_ptr(c, i);
+    if (c->popup == i) {
+        int k = c->popup_hover;
+        switch (key) {
+        case SJ_KEY_UP:        k--; break;
+        case SJ_KEY_DOWN:      k++; break;
+        case SJ_KEY_PAGE_UP:   k -= SJ__POPUP_ROWS; break;
+        case SJ_KEY_PAGE_DOWN: k += SJ__POPUP_ROWS; break;
+        case SJ_KEY_HOME:      k = 0; break;
+        case SJ_KEY_END:       k = n - 1; break;
+        case SJ_KEY_ENTER: case SJ_KEY_SPACE: sj__popup_pick(c, k); return 1;
+        case SJ_KEY_ESCAPE:    sj__popup_close(c); return 1;
+        case SJ_KEY_TAB:       sj__popup_close(c); return 0;
+        default: return 1;
+        }
+        k = SJ__MAX(0, SJ__MIN(k, n - 1));
+        if (k != c->popup_hover) {
+            c->popup_hover = (int16_t)k;
+            sj__popup_show_row(c, k);
+            sj__popup_damage(c);
+        }
+        return 1;
+    }
+    if ((key == SJ_KEY_SPACE || key == SJ_KEY_ENTER || key == SJ_KEY_F4 ||
+         (key == SJ_KEY_DOWN && (mods & SJ_MOD_ALT))) && !repeat) {
+        sj__popup_open(c, i);
+        return 1;
+    }
+    if ((key == SJ_KEY_UP || key == SJ_KEY_DOWN) && n) {
+        int k = key == SJ_KEY_UP ? *v - 1 : *v + 1;
+        k = SJ__MAX(0, SJ__MIN(k, n - 1));
+        if (k != *v) {
+            *v = k;
+            sj__mark(c, i, SJ__D_PAINT);
+            sj__emit_from(c, i, SJ_CHANGE, k);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* Text width of the widest item (the first 64) plus the chevron. */
+static int sj__dropdown_width(sj_ctx *c, unsigned i, const sj__style *s)
+{
+    int n = sj__item_count(c, i), k, len, w = 0, fp = sj__fpx(c, s);
+    for (k = 0; k < n && k < 64; k++) {
+        const char *t = sj__item_text(c, i, k, &len);
+        w = SJ__MAX(w, sj__text_width(c, fp, t, len));
+    }
+    if (c->desc[i].text != SJ__NONE) {
+        const char *t = c->strings + c->desc[i].text;
+        w = SJ__MAX(w, sj__text_width(c, fp, t, (int)strlen(t)));
+    }
+    return w + sj__line_height(c, fp);
+}
+
+static void sj__dropdown_draw(sj_ctx *c, unsigned i, const sj__style *s, unsigned vs)
+{
+    sj_rect r = sj__node_rect(c, i), ch;
+    int rad = sj__px(c, s->radius), fp = sj__fpx(c, s), v = *sj__value_ptr(c, i), len, k, size;
+    uint32_t fg = (vs & SJ__VS_DISABLED) ? c->theme->disabled_fg : s->fg;
+    const char *t;
+    sj__dl_rrect(c, r, rad, (vs & SJ__VS_DISABLED) ? c->theme->disabled_bg
+                          : (vs & SJ__VS_PRESSED) || c->popup == i ? s->bg_press
+                          : (vs & SJ__VS_HOVER) ? s->bg_hover : s->bg);
+    sj__dl_border(c, r, rad, sj__pxb(c, s->border_w), s->border);
+    if (v >= 0 && v < sj__item_count(c, i)) t = sj__item_text(c, i, v, &len);
+    else {
+        t = c->desc[i].text != SJ__NONE ? c->strings + c->desc[i].text : "";
+        len = (int)strlen(t);
+        fg = c->theme->placeholder;
+    }
+    ch = r;
+    ch.w = sj__c16(r.w - 2 * sj__px(c, s->pad_x) - sj__line_height(c, fp));
+    ch.x = sj__c16(r.x + sj__px(c, s->pad_x));
+    sj__draw_line(c, ch, fp, ch.x, fg, t, len);
+    /* chevron: rows that shrink by 2 px, pointing down */
+    size = SJ__MAX(2, sj__line_height(c, fp) / 4);
+    for (k = 0; k < size; k++) {
+        sj_rect row;
+        row.x = sj__c16(r.x + r.w - sj__px(c, s->pad_x) - 2 * size + k);
+        row.y = sj__c16(r.y + (r.h - size) / 2 + k);
+        row.w = sj__c16(2 * (size - k));
+        row.h = 1;
+        sj__dl_rect(c, row, fg);
+    }
+    if (vs & SJ__VS_RING) sj__draw_ring(c, r, rad);
+}
+#endif
+
+/* ---- tabs ------------------------------------------------------------------------- */
+
+#ifndef SJ_NO_TABS
+static int sj__tabs_strip_h(sj_ctx *c, unsigned i)
+{
+    const sj__style *s = sj__style_of(c, i);
+    return sj__line_height(c, sj__fpx(c, s)) + 2 * sj__px(c, s->pad_y);
+}
+
+static int sj__tab_label_w(sj_ctx *c, unsigned i, unsigned t)
+{
+    const char *s = c->desc[t].text != SJ__NONE ? c->strings + c->desc[t].text : "";
+    return sj__text_width(c, sj__fpx(c, sj__style_of(c, i)), s, (int)strlen(s)) + 2 * sj__px(c, SJ__TAB_PAD);
+}
+
+/* Sized for the largest page, so switching tabs never relayouts the parent. */
+static void sj__tabs_measure(sj_ctx *c, unsigned i, int *w, int *h)
+{
+    unsigned j;
+    int strip = 0, pw = 0, ph = 0;
+    for (j = i + 1; j < c->desc[i].end; j = c->desc[j].end) {
+        strip += sj__tab_label_w(c, i, j);
+        pw = SJ__MAX(pw, c->nodes[j].mw);
+        ph = SJ__MAX(ph, c->nodes[j].mh);
+    }
+    *w = SJ__MAX(strip, pw);
+    *h = sj__tabs_strip_h(c, i) + ph;
+}
+
+static void sj__tabs_arrange(sj_ctx *c, unsigned i)
+{
+    const sj__node *N = &c->nodes[i];
+    int sh = sj__tabs_strip_h(c, i);
+    unsigned j;
+    for (j = i + 1; j < c->desc[i].end; j = c->desc[j].end)
+        if (!(c->nodes[j].state & SJ__S_HIDDEN)) sj__place(c, j, N->x, N->y + sh, N->w, N->h - sh);
+}
+
+static int sj__tab_count(const sj_ctx *c, unsigned i)
+{
+    unsigned j;
+    int n = 0;
+    for (j = i + 1; j < c->desc[i].end; j = c->desc[j].end) n++;
+    return n;
+}
+
+/* Shows the selected page and hides the rest; focus in a hidden page moves to the strip. */
+static void sj__tabs_show(sj_ctx *c, unsigned i)
+{
+    sj__ext_tabs *e = SJ__EXT(c, i, sj__ext_tabs);
+    int n = sj__tab_count(c, i), k = 0, sel = *sj__value_ptr(c, i);
+    unsigned j;
+    sel = sel < 0 ? 0 : sel >= n ? n - 1 : sel;
+    for (j = i + 1; j < c->desc[i].end; j = c->desc[j].end, k++) {
+        sj__node *P = &c->nodes[j];
+        if (k == sel) P->state &= (uint16_t)~SJ__S_HIDDEN;
+        else if (!(P->state & SJ__S_HIDDEN)) {
+            uint16_t f = c->focus;
+            P->state |= SJ__S_HIDDEN;
+            sj__drop_state_in(c, j);
+            if (f != SJ__NONE && c->focus == SJ__NONE) sj__set_focus(c, (uint16_t)i, c->focus_visible);
+        }
+    }
+    e->shown = (int16_t)sel;
+    sj__mark(c, i, SJ__D_ARRANGE | SJ__D_PAINT);
+}
+
+static void sj__tabs_select(sj_ctx *c, unsigned i, int k)
+{
+    int *v = sj__value_ptr(c, i);
+    if (k < 0 || k >= sj__tab_count(c, i) || *v == k) return;
+    *v = k;
+    sj__tabs_show(c, i);
+    sj__emit_from(c, i, SJ_CHANGE, k);
+}
+
+static int sj__tab_at(sj_ctx *c, unsigned i, int x, int y)
+{
+    unsigned j;
+    int k = 0, pos = c->nodes[i].x;
+    if (y < c->nodes[i].y || y >= c->nodes[i].y + sj__tabs_strip_h(c, i)) return -1;
+    for (j = i + 1; j < c->desc[i].end; j = c->desc[j].end, k++) {
+        int w = sj__tab_label_w(c, i, j);
+        if (x >= pos && x < pos + w) return k;
+        pos += w;
+    }
+    return -1;
+}
+
+static void sj__tabs_hover(sj_ctx *c, unsigned i)
+{
+    sj__ext_tabs *e = SJ__EXT(c, i, sj__ext_tabs);
+    int h = c->mouse_in ? sj__tab_at(c, i, c->mx, c->my) : -1;
+    if (h == e->hover) return;
+    e->hover = (int16_t)h;
+    sj__mark(c, i, SJ__D_PAINT);
+}
+
+/* Left and Right move to the next enabled tab, wrapping. */
+static int sj__tabs_key(sj_ctx *c, unsigned i, int key)
+{
+    int n = sj__tab_count(c, i), k = *sj__value_ptr(c, i), step, tries;
+    unsigned j;
+    if (key == SJ_KEY_HOME) { k = -1; step = 1; }
+    else if (key == SJ_KEY_END) { k = n; step = -1; }
+    else if (key == SJ_KEY_LEFT) step = -1;
+    else if (key == SJ_KEY_RIGHT) step = 1;
+    else return 0;
+    for (tries = 0; tries < n; tries++) {
+        int t = 0;
+        k = (k + step + n) % n;
+        for (j = i + 1; t < k; j = c->desc[j].end) t++;
+        if (!sj__disabled(c, j)) break;
+    }
+    sj__tabs_select(c, i, k);
+    return 1;
+}
+
+static void sj__tabs_draw(sj_ctx *c, unsigned i, const sj__style *s, unsigned vs)
+{
+    const sj__ext_tabs *e = SJ__EXT(c, i, const sj__ext_tabs);
+    sj_rect r = sj__node_rect(c, i), line, lab;
+    int sh = sj__tabs_strip_h(c, i), k = 0, pos = r.x, fp = sj__fpx(c, s), sel = e->shown;
+    unsigned j;
+    line = r;
+    line.y = sj__c16(r.y + sh - 1);
+    line.h = 1;
+    sj__dl_rect(c, line, c->theme->kind[SJ__SK_TEXTFIELD].border);
+    for (j = i + 1; j < c->desc[i].end; j = c->desc[j].end, k++) {
+        const char *t = c->desc[j].text != SJ__NONE ? c->strings + c->desc[j].text : "";
+        int w = sj__tab_label_w(c, i, j);
+        lab.x = sj__c16(pos); lab.y = r.y; lab.w = sj__c16(w); lab.h = sj__c16(sh - 1);
+        if (c->hot == i && e->hover == k && k != sel && !sj__disabled(c, j))
+            sj__dl_rrect(c, lab, sj__px(c, 4), s->bg_hover);
+        sj__draw_line(c, lab, fp, pos + sj__px(c, SJ__TAB_PAD),
+                      sj__disabled(c, j) || (vs & SJ__VS_DISABLED) ? c->theme->disabled_fg
+                      : k == sel ? s->fg : c->theme->muted, t, (int)strlen(t));
+        if (k == sel) {
+            sj_rect u = lab;
+            u.h = sj__c16(SJ__MAX(2, sj__px(c, 2)));
+            u.y = sj__c16(r.y + sh - u.h);
+            sj__dl_rect(c, u, s->accent);
+            if (vs & SJ__VS_RING) sj__draw_ring(c, lab, sj__px(c, 4));
+        }
+        pos += w;
+    }
+}
+#endif
+/* ---- src/scroll.c ---- */
+/* The scroll area: one child, laid out at its own size along the scrolling
+   axes and moved by the offsets. Bars show only while the content overflows. */
+
+#ifndef SJ_NO_SCROLL
+/* The visible part: the node without the strips kept for the bars. */
+static sj_rect sj__scroll_view(const sj_ctx *c, unsigned i)
+{
+    sj_rect r = sj__node_rect(c, i);
+    int bar = sj__px(c, SJ__BAR_W);
+    if (c->desc[i].flags & SJ_F_SCROLL_Y) r.w = sj__c16(SJ__MAX(0, r.w - bar));
+    if (c->desc[i].flags & SJ_F_SCROLL_X) r.h = sj__c16(SJ__MAX(0, r.h - bar));
+    return r;
+}
+
+static void sj__scroll_content(const sj_ctx *c, unsigned i, int *cw, int *ch)
+{
+    unsigned j = i + 1;
+    *cw = *ch = 0;
+    if (j < c->desc[i].end && !(c->nodes[j].state & SJ__S_HIDDEN)) {
+        *cw = c->nodes[j].w;
+        *ch = c->nodes[j].h;
+    }
+}
+
+static void sj__scroll_measure(sj_ctx *c, unsigned i, int *w, int *h)
+{
+    unsigned f = c->desc[i].flags, j = i + 1;
+    int bar = sj__px(c, SJ__BAR_W), cw = 0, ch = 0;
+    if (j < c->desc[i].end && !(c->nodes[j].state & SJ__S_HIDDEN)) { cw = c->nodes[j].mw; ch = c->nodes[j].mh; }
+    *w = (f & SJ_F_SCROLL_X) ? sj__px(c, SJ__SCROLL_MIN) : cw + ((f & SJ_F_SCROLL_Y) ? bar : 0);
+    *h = (f & SJ_F_SCROLL_Y) ? sj__px(c, SJ__SCROLL_MIN) : ch + ((f & SJ_F_SCROLL_X) ? bar : 0);
+}
+
+static void sj__scroll_arrange(sj_ctx *c, unsigned i)
+{
+    sj__ext_scroll *e = SJ__EXT(c, i, sj__ext_scroll);
+    sj_rect v = sj__scroll_view(c, i);
+    unsigned f = c->desc[i].flags, j = i + 1;
+    int cw, ch;
+    if (j >= c->desc[i].end || (c->nodes[j].state & SJ__S_HIDDEN)) return;
+    cw = (f & SJ_F_SCROLL_X) ? SJ__MAX(c->nodes[j].mw, v.w) : v.w;
+    ch = (f & SJ_F_SCROLL_Y) ? SJ__MAX(c->nodes[j].mh, v.h) : v.h;
+    e->sx = sj__c16(SJ__MAX(0, SJ__MIN(e->sx, cw - v.w)));
+    e->sy = sj__c16(SJ__MAX(0, SJ__MIN(e->sy, ch - v.h)));
+    sj__place(c, j, v.x - e->sx, v.y - e->sy, cw, ch);
+}
+
+/* The bar track along an axis (0 x, 1 y); empty when that axis fits. */
+static sj_rect sj__scroll_track(const sj_ctx *c, unsigned i, int axis)
+{
+    sj_rect v = sj__scroll_view(c, i), t;
+    int cw, ch, bar = sj__px(c, SJ__BAR_W);
+    sj__scroll_content(c, i, &cw, &ch);
+    t = v;
+    if (axis) {
+        if (!(c->desc[i].flags & SJ_F_SCROLL_Y) || ch <= v.h) { t.w = t.h = 0; return t; }
+        t.x = sj__c16(v.x + v.w);
+        t.w = sj__c16(bar);
+    } else {
+        if (!(c->desc[i].flags & SJ_F_SCROLL_X) || cw <= v.w) { t.w = t.h = 0; return t; }
+        t.y = sj__c16(v.y + v.h);
+        t.h = sj__c16(bar);
+    }
+    return t;
+}
+
+/* 1 + axis of the bar under (x, y), or 0. */
+static int sj__scroll_bar_at(const sj_ctx *c, unsigned i, int x, int y)
+{
+    if (sj__in_rect(sj__scroll_track(c, i, 1), x, y)) return 2;
+    if (sj__in_rect(sj__scroll_track(c, i, 0), x, y)) return 1;
+    return 0;
+}
+
+static void sj__scroll_by(sj_ctx *c, unsigned i, int dx, int dy)
+{
+    sj__ext_scroll *e = SJ__EXT(c, i, sj__ext_scroll);
+    e->sx = sj__c16(e->sx + dx);
+    e->sy = sj__c16(e->sy + dy);
+    sj__mark(c, i, SJ__D_ARRANGE | SJ__D_PAINT);
+}
+
+/* Offsets a bar drag or press gives, for an axis. */
+static void sj__scroll_bar_to(sj_ctx *c, unsigned i, int axis, int p, int page)
+{
+    sj__ext_scroll *e = SJ__EXT(c, i, sj__ext_scroll);
+    sj_rect t = sj__scroll_track(c, i, axis), v = sj__scroll_view(c, i);
+    int cw, ch, pos, size, len = axis ? t.h : t.w, view = axis ? v.h : v.w, off = axis ? e->sy : e->sx;
+    int content;
+    sj__scroll_content(c, i, &cw, &ch);
+    content = axis ? ch : cw;
+    sj__thumb(c, len, view, content, off, &pos, &size);
+    p -= axis ? t.y : t.x;
+    if (page) {
+        if (p >= pos && p < pos + size) { e->grab = sj__c16(p - pos); e->drag = (uint8_t)(1 + axis); return; }
+        off += p < pos ? -view : view;
+    } else {
+        off = (int)sj__thumb_off(len, size, view, content, p - e->grab);
+    }
+    if (axis) e->sy = sj__c16(off); else e->sx = sj__c16(off);
+    sj__mark(c, i, SJ__D_ARRANGE | SJ__D_PAINT);
+}
+
+static void sj__scroll_press(sj_ctx *c, unsigned i)
+{
+    int bar = sj__scroll_bar_at(c, i, c->mx, c->my);
+    SJ__EXT(c, i, sj__ext_scroll)->drag = 0;
+    if (bar) sj__scroll_bar_to(c, i, bar - 1, bar == 2 ? c->my : c->mx, 1);
+}
+
+static void sj__scroll_drag(sj_ctx *c, unsigned i)
+{
+    int d = SJ__EXT(c, i, sj__ext_scroll)->drag;
+    if (d) sj__scroll_bar_to(c, i, d - 1, d == 2 ? c->my : c->mx, 0);
+}
+
+static int sj__scroll_wheel(sj_ctx *c, unsigned i, int dx, int dy)
+{
+    const sj__ext_scroll *e = SJ__EXT(c, i, const sj__ext_scroll);
+    sj_rect v = sj__scroll_view(c, i);
+    int cw, ch, step = sj__line_height(c, sj__fpx(c, sj__style_get(c, SJ__SK_LABEL, 0))) * SJ__WHEEL_LINES;
+    int nx, ny;
+    unsigned f = c->desc[i].flags;
+    sj__scroll_content(c, i, &cw, &ch);
+    if (!(f & SJ_F_SCROLL_Y) && !dx) { dx = dy; dy = 0; }     /* a plain wheel on a horizontal area */
+    nx = (f & SJ_F_SCROLL_X) ? SJ__MAX(0, SJ__MIN(e->sx + dx * step / 120, cw - v.w)) : e->sx;
+    ny = (f & SJ_F_SCROLL_Y) ? SJ__MAX(0, SJ__MIN(e->sy + dy * step / 120, ch - v.h)) : e->sy;
+    if (nx == e->sx && ny == e->sy) return 0;
+    sj__scroll_by(c, i, nx - e->sx, ny - e->sy);
+    return 1;
+}
+
+static void sj__scroll_bars(sj_ctx *c, unsigned i)
+{
+    const sj__ext_scroll *e = SJ__EXT(c, i, const sj__ext_scroll);
+    sj_rect v = sj__scroll_view(c, i);
+    int cw, ch;
+    sj__scroll_content(c, i, &cw, &ch);
+    sj__bar_draw(c, sj__scroll_track(c, i, 1), 1, v.h, ch, e->sy);
+    sj__bar_draw(c, sj__scroll_track(c, i, 0), 0, v.w, cw, e->sx);
+}
+
+/* Keyboard focus moved to n: every scroll area around it moves just enough. */
+static void sj__scroll_to(sj_ctx *c, unsigned n)
+{
+    sj_rect r = sj__inflate(sj__node_rect(c, n), sj__outset(c));
+    unsigned p;
+    for (p = c->desc[n].parent; p != SJ__NONE; p = c->desc[p].parent) {
+        sj_rect v;
+        int dx = 0, dy = 0;
+        if (c->desc[p].kind != SJ_K_SCROLL) continue;
+        v = sj__scroll_view(c, p);
+        if (r.y + r.h > v.y + v.h) dy = r.y + r.h - (v.y + v.h);
+        if (r.y - dy < v.y) dy = r.y - v.y;
+        if (r.x + r.w > v.x + v.w) dx = r.x + r.w - (v.x + v.w);
+        if (r.x - dx < v.x) dx = r.x - v.x;
+        if (!dx && !dy) continue;
+        sj__scroll_by(c, p, dx, dy);
+        r.x = sj__c16(r.x - dx);
+        r.y = sj__c16(r.y - dy);
+    }
+}
+#endif
+/* ---- src/dispatch.c ---- */
+/* Each widget kind's part in init, measure, draw and input. */
 
 /* ---- entry points ------------------------------------------------------------ */
 
@@ -2957,15 +4194,47 @@ static void sj__w_init(sj_ctx *c, unsigned i)
 {
     sj__ext_value *e;
     if (!c->nodes[i].ext) return;
-    e = (sj__ext_value *)(void *)(c->ext + (size_t)c->nodes[i].ext * 4);
-    if (c->desc[i].kind == SJ_K_CHECKBOX) e->own = (c->desc[i].flags & SJ_F_CHECKED) != 0;
-    else if (c->desc[i].kind == SJ_K_SLIDER) {     /* args: min max step [value] */
+    e = SJ__EXT(c, i, sj__ext_value);
+    switch (c->desc[i].kind) {
+    case SJ_K_CHECKBOX: e->own = (c->desc[i].flags & SJ_F_CHECKED) != 0; break;
+#ifndef SJ_NO_SLIDER
+    case SJ_K_SLIDER: {                             /* args: min max step [value] */
         const sj_node_desc *d = &c->desc[i];
         unsigned a = (d->flags & SJ_F_MINMAX) ? 4u : 0u;
         e->own = d->nargs >= a + 4 ? (int)c->args[d->args + a + 3] : sj__slider_range(c, i).min;
+        break;
+    }
+#endif
+#ifndef SJ_NO_RADIO
+    case SJ_K_RADIOGROUP: {                         /* the checked radio, else the first */
+        unsigned j, first = SJ__NONE;
+        for (j = i + 1; j < c->desc[i].end; j = c->desc[j].end) {
+            if (first == SJ__NONE) first = j;
+            if (c->desc[j].flags & SJ_F_CHECKED) { first = j; break; }
+        }
+        e->own = first != SJ__NONE ? sj__radio_value(c, first) : 0;
+        break;
+    }
+#endif
+#ifndef SJ_NO_LIST
+    case SJ_K_LIST: case SJ_K_DROPDOWN: {
+        sj__ext_list *l = SJ__EXT(c, i, sj__ext_list);
+        l->own = -1;
+        l->hover = l->grab = -1;
+        break;
+    }
+#endif
+#ifndef SJ_NO_TABS
+    case SJ_K_TABS:
+        SJ__EXT(c, i, sj__ext_tabs)->hover = -1;
+        sj__tabs_show(c, i);
+        break;
+#endif
+    default: break;
     }
 }
 
+#ifndef SJ_NO_TEXTFIELD
 /* A text field shows its bound buffer or sj_set_text; desc text is the placeholder. */
 static const char *sj__field_text(const sj_ctx *c, unsigned i, int *len)
 {
@@ -2973,6 +4242,7 @@ static const char *sj__field_text(const sj_ctx *c, unsigned i, int *len)
     *len = 0;
     return "";
 }
+#endif
 
 static void sj__w_measure(sj_ctx *c, unsigned i, int *w, int *h)
 {
@@ -3003,6 +4273,41 @@ static void sj__w_measure(sj_ctx *c, unsigned i, int *w, int *h)
         *h = SJ__MAX(lh + 2 * py, cs);
         break;
     }
+    case SJ_K_RADIO: {
+        int cs = sj__px(c, c->theme->check_size);
+        *w = cs + (len ? sj__px(c, c->theme->check_gap) + tw : 0);
+        *h = SJ__MAX(lh + 2 * py, cs);
+        break;
+    }
+    case SJ_K_SEPARATOR: {                   /* a line across the parent's main axis */
+        int th = SJ__MAX(1, sj__px(c, 1)) + 2 * sj__px(c, 4);
+        int across = c->desc[c->desc[i].parent].kind == SJ_K_ROW;
+        *w = across ? th : 0;
+        *h = across ? 0 : th;
+        break;
+    }
+#ifndef SJ_NO_LIST
+    case SJ_K_LIST: {                        /* args: rows, then the items */
+        const sj_node_desc *d = &c->desc[i];
+        unsigned a = (d->flags & SJ_F_MINMAX) ? 4u : 0u;
+        int rows = d->nargs > a ? (int)c->args[d->args + a] : 5;
+        *w = sj__px(c, SJ__LIST_W);
+        *h = SJ__MAX(rows, 1) * sj__row_h(c, s) + 2 * sj__pxb(c, s->border_w);
+        break;
+    }
+    case SJ_K_DROPDOWN:
+        *w = SJ__MAX(sj__dropdown_width(c, i, s) + 2 * px, sj__px(c, c->theme->button_min_w));
+        *h = lh + 2 * py;
+        break;
+#endif
+#ifndef SJ_NO_IMAGE
+    case SJ_K_IMAGE: {                       /* image pixels are logical px */
+        const sj_image *img = SJ__EXT(c, i, const sj__ext_image)->img;
+        *w = img ? sj__px(c, img->w) : 0;
+        *h = img ? sj__px(c, img->h) : 0;
+        break;
+    }
+#endif
     case SJ_K_SLIDER:
         *w = sj__px(c, c->theme->slider_w);
         *h = SJ__MAX(lh + 2 * py, sj__px(c, c->theme->thumb));
@@ -3026,7 +4331,15 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
     int len, fp;
     const char *t;
     if (c->desc[i].kind == SJ_K_WINDOW) { sj__dl_rect(c, r, th->window_bg); return; }
-    if (sj__traits(c->desc[i].kind) & SJ__T_CONTAINER || c->desc[i].kind == SJ_K_SPACER) return;
+    if ((sj__traits(c->desc[i].kind) & SJ__T_CONTAINER && c->desc[i].kind != SJ_K_TABS) ||
+        c->desc[i].kind == SJ_K_SPACER) {
+        if (c->desc[i].style) {                   /* a styled box: its background */
+            s = sj__style_of(c, i);
+            sj__dl_rrect(c, r, sj__px(c, s->radius), s->bg);
+            sj__dl_border(c, r, sj__px(c, s->radius), sj__pxb(c, s->border_w), s->border);
+        }
+        return;
+    }
     s = sj__style_of(c, i);
     fp = sj__fpx(c, s);
     vs = sj__vstate(c, i);
@@ -3085,6 +4398,57 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
         if (vs & SJ__VS_RING) sj__draw_ring(c, box, rad);
         break;
     }
+#ifndef SJ_NO_RADIO
+    case SJ_K_RADIO: {
+        unsigned g = c->desc[i].parent;
+        int cs = SJ__MIN(sj__px(c, th->check_size), r.h), on = *sj__value_ptr(c, g) == sj__radio_value(c, i);
+        sj_rect box = r;
+        box.y = sj__c16(r.y + (r.h - cs) / 2);
+        box.w = box.h = sj__c16(cs);
+        if (on) {
+            sj_rect dot = sj__inflate(box, -SJ__MAX(2, cs * 3 / 10));
+            sj__dl_rrect(c, box, cs / 2, (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->accent);
+            sj__dl_rrect(c, dot, dot.w / 2, s->accent_fg);
+        } else {
+            sj__dl_rrect(c, box, cs / 2, (vs & SJ__VS_DISABLED) ? th->disabled_bg : (vs & SJ__VS_PRESSED) ? s->bg_press
+                                       : (vs & SJ__VS_HOVER) ? s->bg_hover : s->bg);
+            sj__dl_border(c, box, cs / 2, sj__pxb(c, s->border_w), s->border);
+        }
+        sj__draw_line(c, r, fp, r.x + cs + sj__px(c, th->check_gap),
+                      (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->fg, t, len);
+        if (c->focus == g && c->focus_visible && sj__radio_focus_item(c, g) == i) sj__draw_ring(c, box, cs / 2);
+        break;
+    }
+#endif
+    case SJ_K_SEPARATOR: {
+        sj_rect l = r;
+        int t1 = SJ__MAX(1, sj__px(c, 1));
+        if (r.w > r.h) { l.y = sj__c16(r.y + (r.h - t1) / 2); l.h = sj__c16(t1); }
+        else           { l.x = sj__c16(r.x + (r.w - t1) / 2); l.w = sj__c16(t1); }
+        sj__dl_rect(c, l, th->kind[SJ__SK_TEXTFIELD].border);
+        break;
+    }
+#ifndef SJ_NO_LIST
+    case SJ_K_LIST:     sj__list_draw(c, i, s, vs); break;
+    case SJ_K_DROPDOWN: sj__dropdown_draw(c, i, s, vs); break;
+#endif
+#ifndef SJ_NO_TABS
+    case SJ_K_TABS:     sj__tabs_draw(c, i, s, vs); break;
+#endif
+#ifndef SJ_NO_IMAGE
+    case SJ_K_IMAGE: {                       /* fit inside, centred, aspect kept */
+        const sj_image *img = SJ__EXT(c, i, const sj__ext_image)->img;
+        sj_rect d = r;
+        if (!img || img->w <= 0 || img->h <= 0) break;
+        if ((int64_t)r.w * img->h > (int64_t)r.h * img->w) d.w = sj__c16((int)((int64_t)r.h * img->w / img->h));
+        else d.h = sj__c16((int)((int64_t)r.w * img->h / img->w));
+        d.x = sj__c16(r.x + (r.w - d.w) / 2);
+        d.y = sj__c16(r.y + (r.h - d.h) / 2);
+        sj__dl_image(c, d, img);
+        break;
+    }
+#endif
+#ifndef SJ_NO_SLIDER
     case SJ_K_SLIDER: {
         int thumb, span, th_h = sj__pxb(c, th->track_h), x = sj__slider_pos(c, i, *sj__value_ptr(c, i));
         sj_rect track, fill, knob;
@@ -3107,6 +4471,8 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
         if (vs & SJ__VS_RING) sj__draw_ring(c, knob, thumb / 2);
         break;
     }
+#endif
+#ifndef SJ_NO_TEXTFIELD
     case SJ_K_TEXTFIELD: {
         int rad = sj__px(c, s->radius), n;
         const char *v = sj__field_text(c, i, &n);
@@ -3122,6 +4488,7 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
         if (vs & SJ__VS_RING) sj__draw_ring(c, r, rad);
         break;
     }
+#endif
     default:
         break;
     }
@@ -3129,18 +4496,99 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
 
 static void sj__w_sync(sj_ctx *c, unsigned i)
 {
-    if (c->desc[i].kind == SJ_K_TEXTFIELD) sj__edit_touched(c, i);
+    switch (c->desc[i].kind) {
+#ifndef SJ_NO_TEXTFIELD
+    case SJ_K_TEXTFIELD: sj__edit_touched(c, i); break;
+#endif
+#ifndef SJ_NO_RADIO
+    case SJ_K_RADIOGROUP: {
+        unsigned j;
+        for (j = i + 1; j < c->desc[i].end; j = c->desc[j].end) sj__mark(c, j, SJ__D_PAINT);
+        break;
+    }
+#endif
+#ifndef SJ_NO_LIST
+    case SJ_K_LIST: {                                /* the item count may have changed */
+        sj__lgeo g;
+        sj__list_geo(c, i, &g);
+        sj__list_scroll(c, i, &g, SJ__EXT(c, i, sj__ext_list)->top);
+        break;
+    }
+    case SJ_K_DROPDOWN:
+        if (c->popup == i) sj__popup_close(c);
+        sj__mark_layout(c, i);
+        return;
+#endif
+#ifndef SJ_NO_TABS
+    case SJ_K_TABS: sj__tabs_show(c, i); break;
+#endif
+    case SJ_K_IMAGE: sj__mark_layout(c, i); return;
+    default: break;
+    }
     if (sj__traits(c->desc[i].kind) & SJ__T_TEXT) sj__mark_layout(c, i);
     else sj__mark(c, i, SJ__D_PAINT);
+}
+
+static int sj__w_wheel(sj_ctx *c, unsigned i, int dx, int dy)
+{
+    switch (c->desc[i].kind) {
+#ifndef SJ_NO_SCROLL
+    case SJ_K_SCROLL: return sj__scroll_wheel(c, i, dx, dy);
+#endif
+#ifndef SJ_NO_LIST
+    case SJ_K_LIST:   return sj__list_wheel(c, i, dy);
+#endif
+    default: (void)dx; (void)dy; return 0;
+    }
+}
+
+static void sj__w_hover(sj_ctx *c, unsigned i)
+{
+#ifndef SJ_NO_LIST
+    if (c->desc[i].kind == SJ_K_LIST) sj__list_hover(c, i);
+#endif
+#ifndef SJ_NO_TABS
+    if (c->desc[i].kind == SJ_K_TABS) sj__tabs_hover(c, i);
+#endif
+    (void)c; (void)i;
 }
 
 static void sj__w_press(sj_ctx *c, unsigned i)
 {
     sj__ext_value *e;
     int x;
-    if (c->desc[i].kind == SJ_K_TEXTFIELD) sj__edit_press(c, i, c->mods & SJ_MOD_SHIFT);
-    if (c->desc[i].kind != SJ_K_SLIDER) return;
-    e = (sj__ext_value *)(void *)(c->ext + (size_t)c->nodes[i].ext * 4);
+    switch (c->desc[i].kind) {
+#ifndef SJ_NO_TEXTFIELD
+    case SJ_K_TEXTFIELD: sj__edit_press(c, i, c->mods & SJ_MOD_SHIFT); return;
+#endif
+#ifndef SJ_NO_RADIO
+    case SJ_K_RADIO: sj__set_focus(c, c->desc[i].parent, 0); return;
+#endif
+#ifndef SJ_NO_SCROLL
+    case SJ_K_SCROLL: sj__scroll_press(c, i); return;
+#endif
+#ifndef SJ_NO_LIST
+    case SJ_K_LIST: sj__list_press(c, i); return;
+    case SJ_K_DROPDOWN: sj__popup_open(c, i); return;
+#endif
+#ifndef SJ_NO_TABS
+    case SJ_K_TABS: {
+        int k = sj__tab_at(c, i, c->mx, c->my);
+        unsigned j = i + 1;
+        int t;
+        if (k < 0) return;
+        for (t = 0; t < k; t++) j = c->desc[j].end;
+        if (!sj__disabled(c, j)) sj__tabs_select(c, i, k);
+        return;
+    }
+#endif
+#ifndef SJ_NO_SLIDER
+    case SJ_K_SLIDER: break;
+#endif
+    default: return;
+    }
+#ifndef SJ_NO_SLIDER
+    e = SJ__EXT(c, i, sj__ext_value);
     e->press = *sj__value_ptr(c, i);
     x = sj__slider_pos(c, i, e->press);
     {
@@ -3150,12 +4598,29 @@ static void sj__w_press(sj_ctx *c, unsigned i)
     }
     e->grab = 0;                                  /* on the track: jump there */
     sj__slider_set(c, i, sj__slider_value_at(c, i, c->mx));
+#else
+    (void)e; (void)x;
+#endif
 }
 
 static void sj__w_drag(sj_ctx *c, unsigned i)
 {
-    if (c->desc[i].kind == SJ_K_SLIDER) sj__slider_set(c, i, sj__slider_value_at(c, i, c->mx));
-    else if (c->desc[i].kind == SJ_K_TEXTFIELD) sj__edit_drag(c, i);
+    switch (c->desc[i].kind) {
+#ifndef SJ_NO_SLIDER
+    case SJ_K_SLIDER: sj__slider_set(c, i, sj__slider_value_at(c, i, c->mx)); break;
+#endif
+#ifndef SJ_NO_TEXTFIELD
+    case SJ_K_TEXTFIELD: sj__edit_drag(c, i); break;
+#endif
+#ifndef SJ_NO_SCROLL
+    case SJ_K_SCROLL: sj__scroll_drag(c, i); break;
+#endif
+#ifndef SJ_NO_LIST
+    case SJ_K_LIST: sj__list_drag(c, i); break;
+    case SJ_K_DROPDOWN: if (c->popup == i) sj__popup_move(c); break;
+#endif
+    default: break;
+    }
 }
 
 static void sj__w_release(sj_ctx *c, unsigned i, int inside)
@@ -3171,12 +4636,29 @@ static void sj__w_release(sj_ctx *c, unsigned i, int inside)
             sj__emit_from(c, i, SJ_CHANGE, *p);
         }
         break;
+#ifndef SJ_NO_SLIDER
     case SJ_K_SLIDER: {
-        const sj__ext_value *e = (const sj__ext_value *)(const void *)(c->ext + (size_t)c->nodes[i].ext * 4);
+        const sj__ext_value *e = SJ__EXT(c, i, const sj__ext_value);
         int v = *sj__value_ptr(c, i);
         if (v != e->press) sj__emit_from(c, i, SJ_SUBMIT, v);
         break;
     }
+#endif
+#ifndef SJ_NO_RADIO
+    case SJ_K_RADIO:
+        if (inside) sj__radio_set(c, c->desc[i].parent, sj__radio_value(c, i));
+        break;
+#endif
+#ifndef SJ_NO_SCROLL
+    case SJ_K_SCROLL: SJ__EXT(c, i, sj__ext_scroll)->drag = 0; break;
+#endif
+#ifndef SJ_NO_LIST
+    case SJ_K_LIST: SJ__EXT(c, i, sj__ext_list)->grab = -1; break;
+    case SJ_K_DROPDOWN:                           /* press, drag into the popup, release */
+        if (c->popup == i && sj__in_rect(c->popup_r, c->mx, c->my))
+            sj__popup_pick(c, sj__popup_row_at(c, c->mx, c->my));
+        break;
+#endif
     default:
         break;
     }
@@ -3206,8 +4688,25 @@ static int sj__w_key(sj_ctx *c, unsigned i, int key, int mods, int repeat)
         return sj__space_press(c, i, key, repeat);
     case SJ_K_CHECKBOX:
         return sj__space_press(c, i, key, repeat);
+#ifndef SJ_NO_SLIDER
     case SJ_K_SLIDER:
         return sj__slider_key(c, i, key);
+#endif
+#ifndef SJ_NO_RADIO
+    case SJ_K_RADIOGROUP:
+        return sj__radio_key(c, i, key);
+#endif
+#ifndef SJ_NO_LIST
+    case SJ_K_LIST:
+        return sj__list_key(c, i, key);
+    case SJ_K_DROPDOWN:
+        return sj__dropdown_key(c, i, key, mods, repeat);
+#endif
+#ifndef SJ_NO_TABS
+    case SJ_K_TABS:
+        return sj__tabs_key(c, i, key);
+#endif
+#ifndef SJ_NO_TEXTFIELD
     case SJ_K_TEXTFIELD: {
         unsigned j = 0;
         int n;
@@ -3224,7 +4723,9 @@ static int sj__w_key(sj_ctx *c, unsigned i, int key, int mods, int repeat)
         }
         return 1;
     }
+#endif
     default:
+        (void)mods;
         return 0;
     }
 }
@@ -3237,6 +4738,8 @@ static void sj__w_key_up(sj_ctx *c, unsigned i)
 /* ---- src/edit.c ---- */
 /* Single-line text editing for the focused text field: caret, selection,
    undo, clipboard, caret blink. Offsets are bytes on code point boundaries. */
+
+#ifndef SJ_NO_TEXTFIELD
 
 enum { SJ__R_TYPE = 1, SJ__R_EDIT, SJ__R_RAW };   /* RAW: undo and redo, not recorded */
 
@@ -3783,6 +5286,20 @@ void sj_push_paste(sj_ctx *c, const char *utf8, int len)
     c->ed.paste_node = SJ__NONE;
     sj__edit_insert(c, utf8, len, SJ__R_EDIT);
 }
+
+#else  /* SJ_NO_TEXTFIELD: what the core calls, doing nothing */
+
+static void sj__edit_focus(sj_ctx *c, uint16_t from, uint16_t to, int keyboard)
+{
+    (void)c; (void)from; (void)to; (void)keyboard;
+}
+static void sj__edit_middle(sj_ctx *c, unsigned i) { (void)c; (void)i; }
+static void sj__edit_wake(sj_ctx *c) { (void)c; }
+static int32_t sj__edit_frame(sj_ctx *c) { (void)c; return -1; }
+void sj_push_text(sj_ctx *c, const char *utf8, int len) { (void)c; (void)utf8; (void)len; }
+void sj_push_paste(sj_ctx *c, const char *utf8, int len) { (void)c; (void)utf8; (void)len; }
+
+#endif
 /* ---- src/parse.c ---- */
 /* Layouts are compiled to C by tools/sj2c and loaded with sj_load_static;
    a runtime parser is not part of shoji.h. */

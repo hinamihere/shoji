@@ -55,6 +55,21 @@
 #define SJ_BLINK_MS 530               /* 0: a solid caret, no timer */
 #endif
 #define SJ__BLINK_FOR_MS 10000        /* then the caret stays solid and the timer stops */
+/* Widgets an app does not use can be left out: SJ_NO_TEXTFIELD, SJ_NO_SLIDER,
+   SJ_NO_RADIO, SJ_NO_SCROLL, SJ_NO_LIST (list and dropdown), SJ_NO_TABS,
+   SJ_NO_IMAGE. A layout that uses one then fails to load. */
+
+/* Logical px */
+#define SJ__ROW_PAD     4             /* list row: above and below the text */
+#define SJ__BAR_W       8             /* scroll bar, drawn over the content edge */
+#define SJ__BAR_MIN     20            /* shortest thumb */
+#define SJ__SCROLL_MIN  100           /* scroll viewport without a size */
+#define SJ__LIST_W      200
+#define SJ__POPUP_ROWS  8
+#define SJ__TAB_PAD     12
+#define SJ__WHEEL_LINES 3             /* per notch */
+#define SJ__SCROLL_NEST 4             /* scroll areas nested deeper show no content */
+
 #ifndef SJ_TEXT_DEFAULT_CAP
 #define SJ_TEXT_DEFAULT_CAP 64
 #endif
@@ -120,7 +135,7 @@ typedef struct sj__binding {
     uint8_t  _pad;
 } sj__binding;
 
-enum { SJ__B_FREE, SJ__B_INT, SJ__B_TEXT };
+enum { SJ__B_FREE, SJ__B_INT, SJ__B_TEXT, SJ__B_ITEMS };   /* ITEMS: size is the count */
 
 /* int, like the variables apps bind (int32_t is long on some embedded toolchains) */
 typedef struct sj__ext_value {
@@ -129,12 +144,40 @@ typedef struct sj__ext_value {
     int grab;     /* slider: pointer offset from the thumb centre, px */
 } sj__ext_value;
 
+/* own comes first in every ext with a value: sj__value_ptr reads it */
+typedef struct sj__ext_scroll {
+    int16_t sx, sy;                   /* px the content is shifted */
+    int16_t grab;                     /* thumb drag: pointer offset in the thumb */
+    uint8_t drag;                     /* 0, or 1 + axis while dragging a thumb */
+    uint8_t _pad;
+} sj__ext_scroll;
+
+typedef struct sj__ext_list {
+    int  own;
+    int32_t top;                      /* px scrolled; lists are not limited to int16 */
+    const char *const *items;         /* sj_bind_items, or NULL: the .sj items */
+    int32_t count;
+    int16_t hover;                    /* row under the pointer, -1 = none */
+    int16_t grab;                     /* thumb drag offset, -1 = not dragging */
+} sj__ext_list;
+
+typedef struct sj__ext_tabs {
+    int     own;
+    int16_t hover;                    /* tab label under the pointer, -1 = none */
+    int16_t shown;                    /* the page that is showing */
+} sj__ext_tabs;
+
+typedef struct sj__ext_image { const sj_image *img; } sj__ext_image;
+
+#define SJ__EXT(c, i, T) ((T *)(void *)((c)->ext + (size_t)(c)->nodes[i].ext * 8))
+
 /* sj_set_text record in the dyn pool, followed by cap bytes */
 typedef struct sj__dyn {
     uint16_t cap, len, node, _pad;
 } sj__dyn;
 
-enum { SJ__SK_LABEL, SJ__SK_BUTTON, SJ__SK_CHECK, SJ__SK_SLIDER, SJ__SK_TEXTFIELD, SJ__SK_COUNT };
+enum { SJ__SK_LABEL, SJ__SK_BUTTON, SJ__SK_CHECK, SJ__SK_SLIDER, SJ__SK_TEXTFIELD, SJ__SK_LIST,
+       SJ__SK_COUNT };
 
 /* Colors are 0xAARRGGBB; sizes are logical px, scaled when read. */
 typedef struct sj__style {
@@ -153,6 +196,11 @@ typedef struct sj__variant {
 #define SJ__SF_BORDER    0x04u
 #define SJ__SF_FONT_SIZE 0x08u
 #define SJ__SF_BORDER_W  0x10u
+#define SJ__SF_HOVER     0x20u
+#define SJ__SF_PRESS     0x40u
+#define SJ__SF_ACCENT    0x80u
+#define SJ__SF_PAD       0x100u
+#define SJ__SF_RADIUS    0x200u
 
 typedef struct sj__theme {
     uint32_t window_bg, ink, muted, placeholder, surface, focus, disabled_fg, disabled_bg;
@@ -164,7 +212,7 @@ typedef struct sj__theme {
 } sj__theme;
 
 enum { SJ__OP_RECT = 1, SJ__OP_RRECT, SJ__OP_BORDER, SJ__OP_TEXT, SJ__OP_ICON,
-       SJ__OP_CLIP_PUSH, SJ__OP_CLIP_POP };
+       SJ__OP_CLIP_PUSH, SJ__OP_CLIP_POP, SJ__OP_IMAGE };
 
 enum { SJ__ICON_CHECK };
 
@@ -182,7 +230,7 @@ typedef struct sj__cmd_text {
     int16_t     base;
 } sj__cmd_text;
 
-typedef union sj__slot { sj__cmd cmd; sj__cmd_text text; } sj__slot;
+typedef union sj__slot { sj__cmd cmd; sj__cmd_text text; const sj_image *img; } sj__slot;
 
 typedef struct sj__raster {
     sj_surface s;
@@ -269,6 +317,12 @@ struct sj_ctx {
     int      mods;
     sj__edit ed;
     uint8_t  win_active, cursor;
+    uint16_t popup;                   /* the dropdown whose list is open, or SJ__NONE */
+    sj_rect  popup_r;
+    int32_t  popup_top;               /* px scrolled */
+    int16_t  popup_hover;             /* highlighted row */
+    const sj_style_desc *user_styles;
+    uint16_t n_user_styles;
 
     uint8_t    mode, open, quit;
     uint8_t    close_pending;         /* 1 queued, 2 polled */
@@ -308,14 +362,16 @@ static void     sj__set_hot(sj_ctx *c, uint16_t n);
 static void     sj__set_focus(sj_ctx *c, uint16_t n, int visible);
 static uint32_t sj__now(sj_ctx *c);
 static void     sj__edit_focus(sj_ctx *c, uint16_t from, uint16_t to, int keyboard);
+#ifndef SJ_NO_TEXTFIELD
 static int      sj__edit_key(sj_ctx *c, unsigned i, int key, int mods);
 static void     sj__edit_press(sj_ctx *c, unsigned i, int extend);
 static void     sj__edit_drag(sj_ctx *c, unsigned i);
-static void     sj__edit_middle(sj_ctx *c, unsigned i);
-static void     sj__edit_wake(sj_ctx *c);
 static sj_rect  sj__field_inner(sj_ctx *c, unsigned i);
 static void     sj__edit_draw(sj_ctx *c, unsigned i, sj_rect inner, uint32_t fg);
 static void     sj__edit_touched(sj_ctx *c, unsigned i);
+#endif
+static void     sj__edit_middle(sj_ctx *c, unsigned i);
+static void     sj__edit_wake(sj_ctx *c);
 static int32_t  sj__edit_frame(sj_ctx *c);
 static sj_rect  sj__node_rect(const sj_ctx *c, unsigned i);
 static sj_rect  sj__intersect(sj_rect a, sj_rect b);
@@ -351,3 +407,27 @@ static void     sj__w_drag(sj_ctx *c, unsigned i);
 static void     sj__w_release(sj_ctx *c, unsigned i, int inside);
 static int      sj__w_key(sj_ctx *c, unsigned i, int key, int mods, int repeat);
 static void     sj__w_key_up(sj_ctx *c, unsigned i);
+static int      sj__w_wheel(sj_ctx *c, unsigned i, int dx, int dy);
+static void     sj__w_hover(sj_ctx *c, unsigned i);
+static void     sj__place(sj_ctx *c, unsigned i, int x, int y, int w, int h);
+#ifndef SJ_NO_SCROLL
+static void     sj__scroll_measure(sj_ctx *c, unsigned i, int *w, int *h);
+static void     sj__scroll_arrange(sj_ctx *c, unsigned i);
+static sj_rect  sj__scroll_view(const sj_ctx *c, unsigned i);
+static int      sj__scroll_bar_at(const sj_ctx *c, unsigned i, int x, int y);
+static void     sj__scroll_bars(sj_ctx *c, unsigned i);
+static void     sj__scroll_to(sj_ctx *c, unsigned n);
+#endif
+#ifndef SJ_NO_TABS
+static void     sj__tabs_measure(sj_ctx *c, unsigned i, int *w, int *h);
+static void     sj__tabs_arrange(sj_ctx *c, unsigned i);
+#endif
+#ifndef SJ_NO_LIST
+static void     sj__popup_close(sj_ctx *c);
+static void     sj__popup_draw(sj_ctx *c);
+static void     sj__popup_move(sj_ctx *c);
+static void     sj__popup_wheel(sj_ctx *c, int dy);
+static int      sj__popup_row_at(sj_ctx *c, int x, int y);
+static void     sj__popup_pick(sj_ctx *c, int k);
+static int      sj__dropdown_key(sj_ctx *c, unsigned i, int key, int mods, int repeat);
+#endif

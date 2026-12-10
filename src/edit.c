@@ -1,6 +1,8 @@
 /* Single-line text editing for the focused text field: caret, selection,
    undo, clipboard, caret blink. Offsets are bytes on code point boundaries. */
 
+#ifndef SJ_NO_TEXTFIELD
+
 enum { SJ__R_TYPE = 1, SJ__R_EDIT, SJ__R_RAW };   /* RAW: undo and redo, not recorded */
 
 typedef struct sj__ebuf { char *s; int len, cap; sj__dyn *d; } sj__ebuf;
@@ -546,3 +548,17 @@ void sj_push_paste(sj_ctx *c, const char *utf8, int len)
     c->ed.paste_node = SJ__NONE;
     sj__edit_insert(c, utf8, len, SJ__R_EDIT);
 }
+
+#else  /* SJ_NO_TEXTFIELD: what the core calls, doing nothing */
+
+static void sj__edit_focus(sj_ctx *c, uint16_t from, uint16_t to, int keyboard)
+{
+    (void)c; (void)from; (void)to; (void)keyboard;
+}
+static void sj__edit_middle(sj_ctx *c, unsigned i) { (void)c; (void)i; }
+static void sj__edit_wake(sj_ctx *c) { (void)c; }
+static int32_t sj__edit_frame(sj_ctx *c) { (void)c; return -1; }
+void sj_push_text(sj_ctx *c, const char *utf8, int len) { (void)c; (void)utf8; (void)len; }
+void sj_push_paste(sj_ctx *c, const char *utf8, int len) { (void)c; (void)utf8; (void)len; }
+
+#endif

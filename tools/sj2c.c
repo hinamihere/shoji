@@ -16,7 +16,7 @@
 #define MAX_DEPTH 32
 #define MAX_TEXT  1023                        /* decoded bytes of one string */
 
-enum { T_EOF, T_IDENT, T_INT, T_STR, T_LBRACE, T_RBRACE };
+enum { T_EOF, T_IDENT, T_INT, T_STR, T_LBRACE, T_RBRACE, T_COLOR, T_COLON };
 
 static const char *path, *src;
 static long src_len, pos;
@@ -25,6 +25,7 @@ static int line = 1, col = 1;
 static struct {
     int  type, line, col;
     long ival;
+    unsigned long color;                      /* T_COLOR: 0xAARRGGBB */
     char text[MAX_TEXT + 1];                  /* identifier or decoded string */
     int  len;
 } tok;
@@ -36,6 +37,14 @@ static int32_t args[MAX_NODES * 8];
 static int n_args;
 static char strings[1 << 20];
 static long strings_len;
+
+#define MAX_STYLES (255 - SJ_STYLE_COUNT)
+typedef struct ustyle { char name[64]; sj_style_desc d; } ustyle;
+static ustyle ustyles[MAX_STYLES];            /* as defined, base chains applied */
+static int n_ustyles;
+static int kind_style[SJ_K_COUNT];            /* 1 + ustyles index of `style <kind>`, or 0 */
+static sj_style_desc out_styles[MAX_STYLES];  /* per node combination, emitted */
+static int n_out;
 
 static void fail(int l, int c, const char *fmt, ...)
 {
@@ -157,6 +166,23 @@ static void next(void)
     if (ch == '{') { tok.type = T_LBRACE; return; }
     if (ch == '}') { tok.type = T_RBRACE; return; }
     if (ch == '"') { lex_string(); return; }
+    if (ch == ':') { tok.type = T_COLON; return; }
+    if (ch == '#') {                          /* #rgb, #rrggbb, #rrggbbaa */
+        unsigned long v = 0;
+        int n = 0;
+        while (n < 9 && ((peekc() >= '0' && peekc() <= '9') || ((peekc() | 32) >= 'a' && (peekc() | 32) <= 'f'))) {
+            int h = getc_src();
+            v = v << 4 | (unsigned long)(h <= '9' ? h - '0' : (h | 32) - 'a' + 10);
+            n++;
+        }
+        if (n == 3) v = ((v >> 8 & 15) * 0x110000ul) | ((v >> 4 & 15) * 0x1100ul) | ((v & 15) * 0x11ul) | 0xFF000000ul;
+        else if (n == 6) v |= 0xFF000000ul;
+        else if (n == 8) v = (v >> 8) | (v & 0xFFul) << 24;
+        else FAIL("a color is #rgb, #rrggbb or #rrggbbaa");
+        tok.type = T_COLOR;
+        tok.color = v;
+        return;
+    }
     if (ch == '-' || (ch >= '0' && ch <= '9')) {
         int neg = ch == '-';
         long v = neg ? 0 : ch - '0';
@@ -180,7 +206,7 @@ static void next(void)
         tok.text[tok.len] = 0;
         return;
     }
-    FAIL(ch == '#' ? "colors are not supported yet" : "unexpected character '%c'", ch);
+    FAIL("unexpected character '%c'", ch);
 }
 
 /* ---- parser helpers -------------------------------------------------------------- */
@@ -196,6 +222,8 @@ static const char *describe(void)
     case T_STR:    snprintf(buf, sizeof buf, "string \"%.40s\"", tok.text); return buf;
     case T_LBRACE: return "'{'";
     case T_RBRACE: return "'}'";
+    case T_COLON:  return "':'";
+    case T_COLOR:  return "a color";
     default:       snprintf(buf, sizeof buf, "'%.60s'", tok.text); return buf;
     }
 }
@@ -221,7 +249,9 @@ static const char *const keywords[] = {
     "image", "spacer", "separator", "item", "size", "width", "height", "min", "max", "grow",
     "self", "padding", "gap", "align", "hidden", "fill", "start", "center", "end", "between",
     "stretch", "checked", "group", "value", "step", "password", "placeholder", "maxlen",
-    "chars", "rows", "default", "cancel", "noresize", "disabled", "notab", "x", "y", "both", NULL
+    "chars", "rows", "default", "cancel", "noresize", "disabled", "notab", "x", "y", "both",
+    "radios", "horizontal", "bg", "fg", "accent", "border", "radius", "fontsize", "inset", "hover",
+    "pressed", "font", "focus", NULL
 };
 
 static int is_keyword(const char *s)
@@ -276,8 +306,7 @@ static uint16_t take_string(void)
 }
 
 static const char *const unsupported[] = {
-    "palette", "modal", "stack", "scroll", "tabs", "tab", "radio", "dropdown", "list", "image",
-    "separator", "item", "group", "password", "maxlen", "chars", "rows", NULL
+    "palette", "modal", "stack", "group", "password", "maxlen", "chars", NULL
 };
 
 static void not_yet(void)
@@ -293,7 +322,20 @@ typedef struct props {
     unsigned seen;                            /* one bit per property: each at most once */
     int minmax[4], has_minmax;
     int range[4], n_range;                    /* slider: min max step [value] */
+    int value, has_value;                     /* radio */
+    int rows;                                 /* list */
+    int style;                                /* 0, 1 + built-in, or -(1 + user style) */
 } props;
+
+static const char *const builtin_styles[] = { "primary", "danger", "flat", "muted", "title" };
+
+static int find_style(const char *name)       /* as props.style */
+{
+    int k;
+    for (k = 0; k < n_ustyles; k++) if (!strcmp(ustyles[k].name, name)) return -(1 + k);
+    for (k = 0; k < 5; k++) if (!strcmp(builtin_styles[k], name)) return 1 + SJ_STYLE_PRIMARY + k - 1;
+    return 0;
+}
 
 static void once(props *p, unsigned bit, const char *name)
 {
@@ -320,8 +362,34 @@ static int16_t dim(const char *what)
 static int property(int i, props *p)
 {
     sj_node_desc *d = &nodes[i];
-    int kind = d->kind, box = kind == SJ_K_WINDOW || kind == SJ_K_ROW || kind == SJ_K_COLUMN;
+    int kind = d->kind, box = kind == SJ_K_WINDOW || kind == SJ_K_ROW || kind == SJ_K_COLUMN ||
+                                  kind == SJ_K_TAB || kind == SJ_K_RADIOGROUP;
     if (tok.type != T_IDENT) return 0;
+    if (kind == SJ_K_SCROLL && (is("x") || is("y") || is("both"))) {
+        once(p, 1u << 20, "x, y or both");
+        d->flags |= is("x") ? SJ_F_SCROLL_X : is("y") ? SJ_F_SCROLL_Y : SJ_F_SCROLL_X | SJ_F_SCROLL_Y;
+        next();
+        return 1;
+    }
+    if (kind == SJ_K_RADIOGROUP && is("horizontal")) {
+        once(p, 1u << 20, "horizontal");
+        d->flags |= SJ_F_ROW;
+        next();
+        return 1;
+    }
+    if (kind == SJ_K_RADIO && is("value")) {
+        once(p, 1u << 20, "value");
+        next();
+        p->value = (int)number(-32768, 32767, "a radio value");
+        p->has_value = 1;
+        return 1;
+    }
+    if (kind == SJ_K_LIST && is("rows")) {
+        once(p, 1u << 20, "rows");
+        next();
+        p->rows = (int)number(1, 255, "rows");
+        return 1;
+    }
     if (kind == SJ_K_SLIDER && (is("min") || is("max") || is("step") || is("value"))) {
         int k = is("min") ? 0 : is("max") ? 1 : is("step") ? 2 : 3;
         once(p, 1u << (16 + k), tok.text);
@@ -361,13 +429,11 @@ static int property(int i, props *p)
         next();
         d->flags |= (uint16_t)f;
     } else if (is("style")) {
-        static const char *const names[] = { "primary", "danger", "flat", "muted", "title" };
-        int k;
         once(p, 1u << 9, "style");
         next();
-        for (k = 0; k < 5; k++) if (is(names[k])) break;
-        if (k == 5) FAIL("unknown style %s (built in: primary, danger, flat, muted, title)", describe());
-        d->style = (uint8_t)(SJ_STYLE_PRIMARY + k);
+        if (tok.type != T_IDENT || !(p->style = find_style(tok.text)))
+            FAIL("unknown style %s (define it above, or built in: primary, danger, flat, muted, title)",
+                 describe());
         next();
     } else if (box && is("padding")) {
         int v[4], n = 0;
@@ -400,11 +466,11 @@ static int property(int i, props *p)
         once(p, is("default") ? 1u << 14 : 1u << 15, tok.text);
         d->flags |= is("default") ? SJ_F_DEFAULT : SJ_F_CANCEL;
         next();
-    } else if (kind == SJ_K_CHECKBOX && is("checked")) {
+    } else if ((kind == SJ_K_CHECKBOX || kind == SJ_K_RADIO) && is("checked")) {
         once(p, 1u << 14, "checked");
         next();
         d->flags |= SJ_F_CHECKED;
-    } else if (kind == SJ_K_TEXTFIELD && is("placeholder")) {
+    } else if ((kind == SJ_K_TEXTFIELD || kind == SJ_K_LIST || kind == SJ_K_DROPDOWN) && is("placeholder")) {
         once(p, 1u << 14, "placeholder");
         next();
         d->text = take_string();
@@ -412,6 +478,130 @@ static int property(int i, props *p)
         return 0;
     }
     return 1;
+}
+
+/* The node's style: built-in theme, then `style <kind>`, then its own `style`. */
+static void resolve_style(int i, props *p)
+{
+    sj_node_desc *d = &nodes[i];
+    sj_style_desc s;
+    int ks = kind_style[d->kind], choice = p->style, k;
+    if (!choice && d->kind == SJ_K_BUTTON && (d->flags & SJ_F_DEFAULT)) choice = find_style("primary");
+    if (!ks && choice >= 0) { d->style = (uint8_t)choice; return; }
+    memset(&s, 0, sizeof s);
+    if (ks) s = ustyles[ks - 1].d;
+    if (choice > 0) s.base = (uint8_t)choice;
+    if (choice < 0) {
+        const sj_style_desc *u = &ustyles[-choice - 1].d;
+        unsigned m = u->set;
+        if (u->base) s.base = u->base;
+        if (m & SJ_S_BG) s.bg = u->bg;
+        if (m & SJ_S_FG) s.fg = u->fg;
+        if (m & SJ_S_ACCENT) s.accent = u->accent;
+        if (m & SJ_S_BORDER) s.border = u->border;
+        if (m & SJ_S_BORDER_W) s.border_w = u->border_w;
+        if (m & SJ_S_HOVER) s.bg_hover = u->bg_hover;
+        if (m & SJ_S_PRESS) s.bg_press = u->bg_press;
+        if (m & SJ_S_FONT_SIZE) s.font_size = u->font_size;
+        if (m & SJ_S_PAD) { s.pad_x = u->pad_x; s.pad_y = u->pad_y; }
+        if (m & SJ_S_RADIUS) s.radius = u->radius;
+        s.set = (uint16_t)(s.set | m);
+    }
+    for (k = 0; k < n_out; k++) if (!memcmp(&out_styles[k], &s, sizeof s)) break;
+    if (k == n_out) {
+        if (n_out == MAX_STYLES) FAIL("more than %d style combinations", MAX_STYLES);
+        out_styles[n_out++] = s;
+    }
+    d->style = (uint8_t)(SJ_STYLE_COUNT + k);
+}
+
+static unsigned long color(void)
+{
+    unsigned long v = tok.color;
+    if (tok.type != T_COLOR) FAIL("expected a color (#rgb, #rrggbb or #rrggbbaa), got %s", describe());
+    next();
+    return v;
+}
+
+/* style NAME [: BASE] { bg fg accent border radius fontsize inset hover{bg} pressed{bg} } */
+static void style_def(void)
+{
+    static const char *const kinds[] = { "label", "button", "checkbox", "radio", "slider", "textfield",
+                                         "list", "dropdown", "tabs", NULL };
+    static const int kind_ids[] = { SJ_K_LABEL, SJ_K_BUTTON, SJ_K_CHECKBOX, SJ_K_RADIO, SJ_K_SLIDER,
+                                    SJ_K_TEXTFIELD, SJ_K_LIST, SJ_K_DROPDOWN, SJ_K_TABS };
+    ustyle *u;
+    int k, b;
+    next();
+    if (tok.type != T_IDENT) FAIL("expected a style name, got %s", describe());
+    for (k = 0; k < n_ustyles; k++) if (!strcmp(ustyles[k].name, tok.text)) FAIL("style %s is defined twice", tok.text);
+    if (n_ustyles == MAX_STYLES) FAIL("more than %d styles", MAX_STYLES);
+    u = &ustyles[n_ustyles];
+    memset(u, 0, sizeof *u);
+    strcpy(u->name, tok.text);
+    b = find_style(tok.text);                 /* `style primary` starts from the built-in */
+    if (b > 0) u->d.base = (uint8_t)b;
+    for (k = 0; kinds[k]; k++)
+        if (!strcmp(kinds[k], tok.text)) kind_style[kind_ids[k]] = n_ustyles + 1;
+    next();
+    if (tok.type == T_COLON) {
+        next();
+        if (tok.type != T_IDENT || !(b = find_style(tok.text)))
+            FAIL("unknown base style %s", describe());
+        if (b > 0) u->d.base = (uint8_t)b;
+        else u->d = ustyles[-b - 1].d;
+        next();
+    }
+    expect(T_LBRACE, "'{'");
+    {
+        unsigned seen = 0;
+        while (tok.type != T_RBRACE) {
+            unsigned bit;
+            if (tok.type == T_EOF) FAIL("missing '}'");
+            if (tok.type != T_IDENT) FAIL("expected a style property, got %s", describe());
+            bit = is("bg") ? SJ_S_BG : is("fg") ? SJ_S_FG : is("accent") ? SJ_S_ACCENT
+                : is("border") ? SJ_S_BORDER : is("radius") ? SJ_S_RADIUS : is("fontsize") ? SJ_S_FONT_SIZE
+                : is("inset") ? SJ_S_PAD : is("hover") ? SJ_S_HOVER : is("pressed") ? SJ_S_PRESS : 0;
+            if (!bit) {
+                if (is("font") || is("focus") || is("disabled")) FAIL("'%s' in a style is not supported yet", tok.text);
+                FAIL("expected a style property (bg fg accent border radius fontsize inset hover pressed), got %s",
+                     describe());
+            }
+            if (seen & bit) FAIL("'%s' given twice", tok.text);
+            seen |= bit;
+            u->d.set = (uint16_t)(u->d.set | bit);
+            next();
+            switch (bit) {
+            case SJ_S_BG: u->d.bg = (uint32_t)color(); break;
+            case SJ_S_FG: u->d.fg = (uint32_t)color(); break;
+            case SJ_S_ACCENT: u->d.accent = (uint32_t)color(); break;
+            case SJ_S_BORDER:
+                u->d.border = (uint32_t)color();
+                if (tok.type == T_INT) {
+                    u->d.border_w = (uint8_t)number(0, 255, "the border width");
+                    u->d.set |= SJ_S_BORDER_W;
+                }
+                break;
+            case SJ_S_RADIUS: u->d.radius = (uint8_t)number(0, 255, "radius"); break;
+            case SJ_S_FONT_SIZE: u->d.font_size = (uint8_t)number(1, 255, "fontsize"); break;
+            case SJ_S_PAD:
+                u->d.pad_y = (uint8_t)number(0, 255, "inset");
+                u->d.pad_x = tok.type == T_INT ? (uint8_t)number(0, 255, "inset") : u->d.pad_y;
+                break;
+            default:                          /* hover / pressed { bg COLOR } */
+                expect(T_LBRACE, "'{'");
+                if (!is("bg")) FAIL("only bg can change on %s", bit == SJ_S_HOVER ? "hover" : "pressed");
+                next();
+                if (bit == SJ_S_HOVER) u->d.bg_hover = (uint32_t)color();
+                else u->d.bg_press = (uint32_t)color();
+                if (tok.type != T_RBRACE) FAIL("expected '}', got %s", describe());
+                next();
+                break;
+            }
+        }
+        next();
+    }
+    n_ustyles++;
 }
 
 /* After the properties: min/max and the kind's values go to the arg pool. */
@@ -431,6 +621,9 @@ static void finish_props(int i, props *p)
             FAIL("the slider's value must be within min..max");
         for (k = 0; k < p->n_range; k++) args[n_args++] = p->range[k];
     }
+    if (d->kind == SJ_K_RADIO && p->has_value) args[n_args++] = p->value;
+    if (d->kind == SJ_K_LIST) args[n_args++] = p->rows ? p->rows : 5;
+    resolve_style(i, p);
     d->nargs = (uint8_t)(n_args - d->args);
     if (!d->nargs) d->args = 0;
 }
@@ -452,7 +645,7 @@ static int is_property(const char *s)
 {
     static const char *const names[] = { "size", "width", "height", "min", "max", "grow", "self",
         "hidden", "disabled", "notab", "style", "padding", "gap", "align", "noresize", "default",
-        "cancel", "checked", "placeholder", "step", "value", NULL };
+        "cancel", "checked", "placeholder", "step", "value", "rows", "x", "y", "both", "horizontal", NULL };
     int k;
     if (tok.type != T_IDENT) return 0;
     for (k = 0; names[k]; k++) if (!strcmp(s, names[k])) return 1;
@@ -460,6 +653,27 @@ static int is_property(const char *s)
 }
 
 static void children(int i, int depth);
+
+static int radio_value(int r, int place)       /* as the core reads it */
+{
+    unsigned a = (nodes[r].flags & SJ_F_MINMAX) ? 4u : 0u;
+    return nodes[r].nargs > a ? (int)args[nodes[r].args + a] : place;
+}
+
+/* Distinct values, at most one checked. */
+static void check_radios(int g)
+{
+    int a, b, checked = 0, k = 0;
+    for (a = g + 1; a < nodes[g].end; a = nodes[a].end, k++) {
+        int va = radio_value(a, k), kb = 0;
+        if (nodes[a].flags & SJ_F_CHECKED) checked++;
+        for (b = g + 1; b < a; b = nodes[b].end, kb++) {
+            int vb = radio_value(b, kb);
+            if (va == vb) FAIL("two radios in %s have the value %d", id_names[g], va);
+        }
+    }
+    if (checked > 1) FAIL("more than one radio in %s is checked", id_names[g]);
+}
 
 static void node(int parent, int depth)
 {
@@ -472,21 +686,79 @@ static void node(int parent, int depth)
     not_yet();
     kind = is("column") ? SJ_K_COLUMN : is("row") ? SJ_K_ROW : is("label") ? SJ_K_LABEL
          : is("button") ? SJ_K_BUTTON : is("checkbox") ? SJ_K_CHECKBOX : is("slider") ? SJ_K_SLIDER
-         : is("textfield") ? SJ_K_TEXTFIELD : is("spacer") ? SJ_K_SPACER : -1;
-    if (kind < 0) FAIL("expected a widget, got %s", describe());
+         : is("textfield") ? SJ_K_TEXTFIELD : is("spacer") ? SJ_K_SPACER
+         : is("radios") ? SJ_K_RADIOGROUP : is("radio") ? SJ_K_RADIO : is("separator") ? SJ_K_SEPARATOR
+         : is("scroll") ? SJ_K_SCROLL : is("list") ? SJ_K_LIST : is("dropdown") ? SJ_K_DROPDOWN
+         : is("tabs") ? SJ_K_TABS : is("tab") ? SJ_K_TAB : is("image") ? SJ_K_IMAGE : -1;
+    if (kind < 0) FAIL(is("item") ? "'item' belongs in a list or dropdown" : "expected a widget, got %s",
+                       describe());
+    if ((kind == SJ_K_RADIO) != (parent >= 0 && nodes[parent].kind == SJ_K_RADIOGROUP))
+        FAIL(kind == SJ_K_RADIO ? "a radio belongs in radios { }" : "radios { } holds only radio");
+    if ((kind == SJ_K_TAB) != (parent >= 0 && nodes[parent].kind == SJ_K_TABS))
+        FAIL(kind == SJ_K_TAB ? "a tab belongs in tabs { }" : "tabs { } holds only tab");
+    if (parent >= 0 && nodes[parent].kind == SJ_K_SCROLL && parent + 1 != n_nodes)
+        FAIL("a scroll holds one widget; put a column in it for more");
     if (depth >= MAX_DEPTH) FAIL("nested more than %d deep", MAX_DEPTH);
     i = new_node(kind, parent);
     next();
     switch (kind) {
+    case SJ_K_TAB:
+        nodes[i].text = take_string();
+        /* fall through */
     case SJ_K_COLUMN:
     case SJ_K_ROW:
+    case SJ_K_SCROLL:
         if (tok.type == T_IDENT && !is_keyword(tok.text)) take_id(i);
+        while (property(i, &p)) {}
+        expect(T_LBRACE, "'{'");
+        while (property(i, &p)) {}
+        if (kind == SJ_K_SCROLL && !(nodes[i].flags & (SJ_F_SCROLL_X | SJ_F_SCROLL_Y)))
+            nodes[i].flags |= SJ_F_SCROLL_Y;
+        finish_props(i, &p);
+        children(i, depth);
+        if (kind == SJ_K_SCROLL && nodes[i].end == i + 1) FAIL("a scroll needs a widget inside");
+        return;
+    case SJ_K_RADIOGROUP:
+    case SJ_K_TABS:
+        take_id(i);
         while (property(i, &p)) {}
         expect(T_LBRACE, "'{'");
         while (property(i, &p)) {}
         finish_props(i, &p);
         children(i, depth);
+        if (kind == SJ_K_RADIOGROUP) check_radios(i);
+        if (nodes[i].end == i + 1) FAIL("%s needs at least one %s", kind == SJ_K_TABS ? "tabs" : "radios",
+                                         kind == SJ_K_TABS ? "tab" : "radio");
         return;
+    case SJ_K_LIST:
+    case SJ_K_DROPDOWN: {
+        int first;
+        take_id(i);
+        while (property(i, &p)) {}
+        finish_props(i, &p);
+        first = n_args;
+        if (tok.type == T_LBRACE) {           /* { item "..." ... } */
+            next();
+            while (tok.type != T_RBRACE) {
+                if (!is("item")) FAIL("expected item or '}', got %s", describe());
+                next();
+                if (n_args - nodes[i].args >= 250) FAIL("more than 250 items; bind them with sj_bind_items");
+                args[n_args++] = take_string();
+            }
+            next();
+        }
+        if (n_args > first && !nodes[i].nargs) nodes[i].args = (uint16_t)first;
+        nodes[i].nargs = (uint8_t)(n_args - nodes[i].args);
+        nodes[i].end = (uint16_t)n_nodes;
+        return;
+    }
+    case SJ_K_RADIO:
+        if (tok.type == T_IDENT && !is_keyword(tok.text)) take_id(i);
+        nodes[i].text = take_string();
+        break;
+    case SJ_K_IMAGE:
+        take_id(i);
+        break;
     case SJ_K_LABEL:
         if (tok.type == T_IDENT && !is_keyword(tok.text)) take_id(i);
         nodes[i].text = take_string();
@@ -541,8 +813,10 @@ static void parse(void)
             while (property(i, &p)) {}
             finish_props(i, &p);
             children(i, 0);
+        } else if (is("style")) {
+            if (windows) FAIL("styles must come before the window");
+            style_def();
         } else {
-            if (is("style")) FAIL("style definitions are not supported yet");
             not_yet();
             FAIL("expected 'window', got %s", describe());
         }
@@ -559,6 +833,7 @@ static void put_flags(FILE *f, unsigned fl)
         { SJ_F_MINMAX, "SJ_F_MINMAX" }, { SJ_F_CHECKED, "SJ_F_CHECKED" },
         { SJ_F_DEFAULT, "SJ_F_DEFAULT" }, { SJ_F_CANCEL, "SJ_F_CANCEL" },
         { SJ_F_NOTAB, "SJ_F_NOTAB" }, { SJ_F_NORESIZE, "SJ_F_NORESIZE" },
+        { SJ_F_SCROLL_X, "SJ_F_SCROLL_X" }, { SJ_F_SCROLL_Y, "SJ_F_SCROLL_Y" }, { SJ_F_ROW, "SJ_F_ROW" },
     };
     const char *sep = "";
     unsigned k;
@@ -586,7 +861,9 @@ static int by_name(const void *a, const void *b)
 static void emit(FILE *f, const char *prefix, const char *name)
 {
     static const char *const kinds[] = { "SJ_K_WINDOW", "SJ_K_COLUMN", "SJ_K_ROW", "SJ_K_SPACER",
-        "SJ_K_LABEL", "SJ_K_BUTTON", "SJ_K_CHECKBOX", "SJ_K_SLIDER", "SJ_K_TEXTFIELD" };
+        "SJ_K_LABEL", "SJ_K_BUTTON", "SJ_K_CHECKBOX", "SJ_K_SLIDER", "SJ_K_TEXTFIELD", "SJ_K_RADIOGROUP",
+        "SJ_K_RADIO", "SJ_K_SEPARATOR", "SJ_K_SCROLL", "SJ_K_LIST", "SJ_K_DROPDOWN", "SJ_K_TABS", "SJ_K_TAB",
+        "SJ_K_IMAGE" };
     static int order[MAX_NODES];
     char guard[128];
     int i, k, n_ids = 0;
@@ -635,9 +912,22 @@ static void emit(FILE *f, const char *prefix, const char *name)
                 d->pad[0], d->pad[1], d->pad[2], d->pad[3], d->gap, d->nargs, d->args);
     }
     fputs("};\n\n", f);
+    if (n_out) {
+        fprintf(f, "static const sj_style_desc %s_styles[] = {\n", prefix);
+        for (k = 0; k < n_out; k++) {
+            const sj_style_desc *s = &out_styles[k];
+            fprintf(f, "    /* %d */ {%d, %d, %d, %d, %d, %d, 0x%x, 0x%08lx, 0x%08lx, 0x%08lx, 0x%08lx, 0x%08lx, 0x%08lx},\n",
+                    SJ_STYLE_COUNT + k, s->base, s->font_size, s->pad_x, s->pad_y, s->radius, s->border_w,
+                    (unsigned)s->set, (unsigned long)s->bg, (unsigned long)s->bg_hover, (unsigned long)s->bg_press,
+                    (unsigned long)s->fg, (unsigned long)s->border, (unsigned long)s->accent);
+        }
+        fputs("};\n\n", f);
+    }
     fprintf(f, "static const sj_layout_static %s_layout = {\n"
-               "    SJ_FORMAT_VERSION, %d, %d, %s_nodes, %s_args, %s_strings, sizeof %s_strings\n"
-               "};\n\n#endif\n", prefix, n_nodes, n_args, prefix, prefix, prefix, prefix);
+               "    SJ_FORMAT_VERSION, %d, %d, %s_nodes, %s_args, %s_strings, sizeof %s_strings,\n",
+            prefix, n_nodes, n_args, prefix, prefix, prefix, prefix);
+    if (n_out) fprintf(f, "    %s_styles, %d\n};\n\n#endif\n", prefix, n_out);
+    else fputs("    NULL, 0\n};\n\n#endif\n", f);
 }
 
 static char *read_file(const char *p, long *len)

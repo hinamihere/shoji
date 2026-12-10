@@ -23,6 +23,7 @@ extern "C" {
 /* ===== App API ======================================================== */
 
 typedef struct sj_ctx sj_ctx;
+typedef struct sj_image sj_image;
 
 typedef struct sj_event {
     int type;   /* SJ_CLICK, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE    */
@@ -58,12 +59,16 @@ SJ_API int     sj_wait(sj_ctx *ui);               /* draw, then sleep until some
 SJ_API int     sj_poll(sj_ctx *ui, sj_event *ev); /* 1 = got an event, 0 = none  */
 
 /* binding: the widget reads and writes your variable */
-SJ_API void sj_bind_int (sj_ctx *ui, int id, int *value);          /* checkbox, slider */
+SJ_API void sj_bind_int (sj_ctx *ui, int id, int *value);  /* checkbox, slider, radio group,
+                                                             list, dropdown, tabs */
 SJ_API void sj_bind_text(sj_ctx *ui, int id, char *buf, size_t size); /* text field, label */
+SJ_API void sj_bind_items(sj_ctx *ui, int id, const char *const *items, int count);
+                                                  /* list, dropdown: read, not copied */
 SJ_API void sj_touch    (sj_ctx *ui, int id);     /* "I changed the bound variable" */
 
 /* acting on a widget */
 SJ_API void sj_set_text(sj_ctx *ui, int id, const char *text); /* id 0: window title */
+SJ_API void sj_set_image(sj_ctx *ui, int id, const sj_image *img); /* kept, not copied */
 SJ_API void sj_show    (sj_ctx *ui, int id, int on);
 SJ_API void sj_enable  (sj_ctx *ui, int id, int on);
 SJ_API void sj_focus   (sj_ctx *ui, int id);      /* 0 clears the focus           */
@@ -76,6 +81,12 @@ SJ_API const char *sj_error(sj_ctx *ui);          /* last error, NULL if none   
 /* ===== Advanced API =================================================== */
 
 typedef struct sj_rect { int16_t x, y, w, h; } sj_rect;
+
+/* Pixels are 0xAARRGGBB, not premultiplied; stride in pixels. */
+struct sj_image {
+    int32_t         w, h, stride;
+    const uint32_t *pixels;
+};
 
 /* A layout as sj2c emits it: nodes in preorder, so the children of node i
    are i+1 .. end-1. Sizes are logical px. */
@@ -93,22 +104,41 @@ typedef struct sj_node_desc {
     uint16_t args;
 } sj_node_desc;
 
+/* A style from a .sj file: fields with their SJ_S_* bit set replace the
+   theme's, on top of the built-in variant base. Colors are 0xAARRGGBB. */
+typedef struct sj_style_desc {
+    uint8_t  base;      /* SJ_STYLE_*, 0 = none */
+    uint8_t  font_size, pad_x, pad_y, radius, border_w;
+    uint16_t set;
+    uint32_t bg, bg_hover, bg_press, fg, border, accent;
+} sj_style_desc;
+
+enum { SJ_S_BG = 1, SJ_S_FG = 2, SJ_S_BORDER = 4, SJ_S_FONT_SIZE = 8, SJ_S_BORDER_W = 16,
+       SJ_S_HOVER = 32, SJ_S_PRESS = 64, SJ_S_ACCENT = 128, SJ_S_PAD = 256, SJ_S_RADIUS = 512 };
+
 typedef struct sj_layout_static {
-    uint16_t            version;
-    uint16_t            n_nodes;
-    uint16_t            n_args;
-    const sj_node_desc *nodes;
-    const int32_t      *args;
-    const char         *strings;
-    uint32_t            strings_size;
+    uint16_t             version;
+    uint16_t             n_nodes;
+    uint16_t             n_args;
+    const sj_node_desc  *nodes;
+    const int32_t       *args;
+    const char          *strings;
+    uint32_t             strings_size;
+    const sj_style_desc *styles;      /* node style SJ_STYLE_COUNT + k is styles[k] */
+    uint16_t             n_styles;
 } sj_layout_static;
 
-#define SJ_FORMAT_VERSION 1
+#define SJ_FORMAT_VERSION 2
 
 enum {
     SJ_K_WINDOW, SJ_K_COLUMN, SJ_K_ROW, SJ_K_SPACER, SJ_K_LABEL, SJ_K_BUTTON,
-    SJ_K_CHECKBOX, SJ_K_SLIDER, SJ_K_TEXTFIELD, SJ_K_COUNT
+    SJ_K_CHECKBOX, SJ_K_SLIDER, SJ_K_TEXTFIELD, SJ_K_RADIOGROUP, SJ_K_RADIO,
+    SJ_K_SEPARATOR, SJ_K_SCROLL, SJ_K_LIST, SJ_K_DROPDOWN, SJ_K_TABS, SJ_K_TAB,
+    SJ_K_IMAGE, SJ_K_COUNT
 };
+/* Args after the min/max ones, if any:
+   slider min max step [value]; radio [value]; list rows item...; dropdown item...
+   (items are offsets into strings) */
 
 enum { SJ_STYLE_NONE, SJ_STYLE_PRIMARY, SJ_STYLE_DANGER, SJ_STYLE_FLAT,
        SJ_STYLE_MUTED, SJ_STYLE_TITLE, SJ_STYLE_COUNT };
@@ -126,6 +156,9 @@ enum { SJ_A_DEFAULT, SJ_A_START, SJ_A_CENTER, SJ_A_END, SJ_A_STRETCH, SJ_A_BETWE
 #define SJ_F_NOTAB    0x0040u
 #define SJ_F_NORESIZE 0x0080u
 #define SJ_F_SELF(a)  ((uint16_t)((a) << 8))
+#define SJ_F_SCROLL_X 0x0800u  /* scroll: horizontal          */
+#define SJ_F_SCROLL_Y 0x1000u  /* scroll: vertical            */
+#define SJ_F_ROW      0x2000u  /* radio group: side by side   */
 
 #define SJ_AUTO (-1)
 #define SJ_FILL (-2)
@@ -201,6 +234,8 @@ SJ_API void    sj_push_mouse_move  (sj_ctx *ui, int16_t x, int16_t y);
 SJ_API void    sj_push_mouse_button(sj_ctx *ui, int16_t x, int16_t y, int button,
                                     int down, int mods);
 SJ_API void    sj_push_mouse_leave (sj_ctx *ui);
+SJ_API void    sj_push_wheel       (sj_ctx *ui, int dx, int dy); /* 120 per notch;
+                                                     dy > 0 scrolls down */
 SJ_API void    sj_push_key         (sj_ctx *ui, int key, int mods,
                                     int state); /* 0 up, 1 down, 2 repeat */
 SJ_API void    sj_push_text        (sj_ctx *ui, const char *utf8, int len); /* typed */
@@ -259,6 +294,9 @@ SJ_API void sj_set_target(sj_ctx *ui, const sj_target *target);
 #include "layout.c"
 #include "render.c"
 #include "widgets.c"
+#include "choice.c"
+#include "scroll.c"
+#include "dispatch.c"
 #include "edit.c"
 #include "parse.c"
 #endif

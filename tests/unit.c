@@ -571,6 +571,227 @@ static void test_tab_and_blink(void)
     CHECK(sj_frame(ui) > 0);
 }
 
+/* ---- phase 2 widgets ---------------------------------------------------------- */
+
+#include "gallery.sj.h"
+
+static unsigned t_node(sj_ctx *ui, int id) { return sj__find(ui, id); }
+
+static void t_click_at(sj_ctx *ui, int x, int y)
+{
+    t_clock += 1000;
+    sj_push_mouse_move(ui, (int16_t)x, (int16_t)y);
+    sj_push_mouse_button(ui, (int16_t)x, (int16_t)y, SJ_BUTTON_LEFT, 1, 0);
+    sj_push_mouse_button(ui, (int16_t)x, (int16_t)y, SJ_BUTTON_LEFT, 0, 0);
+}
+
+static void test_radio(void)
+{
+    sj_ctx *ui = t_open(&T, &gallery_layout, 560, 420, 256);
+    int size = -1;
+    sj_bind_int(ui, SIZE, &size);
+    sj_frame(ui);
+    CHECK_EQ(size, -1);                          /* the app's variable wins */
+    size = 5;
+    sj_touch(ui, SIZE);
+    t_click(ui, R_SMALL);
+    EXPECT(ui, SJ_CHANGE, SIZE, 0);
+    CHECK_EQ(size, 0);
+    CHECK_EQ(ui->focus, t_node(ui, SIZE));       /* a radio press focuses its group */
+    t_key(ui, SJ_KEY_DOWN, 0);
+    EXPECT(ui, SJ_CHANGE, SIZE, 5);
+    t_key(ui, SJ_KEY_DOWN, 0);
+    EXPECT(ui, SJ_CHANGE, SIZE, 9);
+    t_key(ui, SJ_KEY_DOWN, 0);                   /* wraps */
+    EXPECT(ui, SJ_CHANGE, SIZE, 0);
+    t_key(ui, SJ_KEY_UP, 0);
+    EXPECT(ui, SJ_CHANGE, SIZE, 9);
+    sj_enable(ui, R_SMALL, 0);
+    t_key(ui, SJ_KEY_DOWN, 0);                   /* skips the disabled one */
+    EXPECT(ui, SJ_CHANGE, SIZE, 5);
+    t_click(ui, R_SMALL);
+    EXPECT_NONE(ui);
+    sj_bind_int(ui, SIZE, NULL);
+    {                                            /* a horizontal group lays out in a row */
+        unsigned g = t_node(ui, ALIGN);
+        CHECK(ui->nodes[g + 1].y == ui->nodes[g + 2].y && ui->nodes[g + 2].x > ui->nodes[g + 1].x);
+    }
+}
+
+static void test_dropdown(void)
+{
+    sj_ctx *ui = t_open(&T, &gallery_layout, 560, 420, 256);
+    sj_rect r = sj_get_rect(ui, COLOR), p;
+    int rh;
+    CHECK_EQ(*sj__value_ptr(ui, t_node(ui, COLOR)), -1);
+    t_click(ui, COLOR);
+    CHECK_EQ(ui->popup, t_node(ui, COLOR));
+    p = ui->popup_r;
+    CHECK(p.y >= r.y + r.h && p.x == r.x && p.w >= r.w);
+    rh = (p.h - 2) / 3;
+    sj_frame(ui);
+    t_click_at(ui, p.x + 10, p.y + 1 + rh + rh / 2);
+    EXPECT(ui, SJ_CHANGE, COLOR, 1);
+    CHECK_EQ(ui->popup, SJ__NONE);
+    t_key(ui, SJ_KEY_SPACE, 0);                  /* keyboard: open, move, pick */
+    CHECK_EQ(ui->popup, t_node(ui, COLOR));
+    CHECK_EQ(ui->popup_hover, 1);
+    t_key(ui, SJ_KEY_DOWN, 0);
+    t_key(ui, SJ_KEY_ENTER, 0);
+    EXPECT(ui, SJ_CHANGE, COLOR, 2);
+    t_key(ui, SJ_KEY_SPACE, 0);
+    t_key(ui, SJ_KEY_ESCAPE, 0);                 /* Escape closes it and nothing else */
+    CHECK_EQ(ui->popup, SJ__NONE);
+    EXPECT_NONE(ui);
+    t_click(ui, COLOR);
+    t_click(ui, QUIT);                           /* a press outside only closes the popup */
+    CHECK_EQ(ui->popup, SJ__NONE);
+    EXPECT_NONE(ui);
+    t_key(ui, SJ_KEY_UP, 0);                     /* closed: arrows step through the items */
+    EXPECT(ui, SJ_CHANGE, COLOR, 1);
+    {                                            /* press, drag into the popup, release */
+        r = sj_get_rect(ui, COLOR);
+        sj_push_mouse_button(ui, (int16_t)(r.x + 5), (int16_t)(r.y + 5), SJ_BUTTON_LEFT, 1, 0);
+        p = ui->popup_r;
+        sj_push_mouse_move(ui, (int16_t)(p.x + 5), (int16_t)(p.y + 1 + rh / 2));
+        sj_frame(ui);
+        CHECK_EQ(ui->popup_hover, 0);
+        sj_push_mouse_button(ui, (int16_t)(p.x + 5), (int16_t)(p.y + 1 + rh / 2), SJ_BUTTON_LEFT, 0, 0);
+        EXPECT(ui, SJ_CHANGE, COLOR, 0);
+    }
+}
+
+static const char *const t_items[] = {
+    "item 0", "item 1", "item 2", "item 3", "item 4", "item 5", "item 6", "item 7", "item 8", "item 9",
+    "item 10", "item 11", "item 12", "item 13", "item 14", "item 15", "item 16", "item 17", "item 18",
+    "item 19", "item 20", "item 21", "item 22", "item 23", "item 24", "item 25", "item 26", "item 27",
+    "item 28", "item 29"
+};
+
+static void test_list(void)
+{
+    sj_ctx *ui = t_open(&T, &gallery_layout, 560, 420, 256);
+    unsigned n = t_node(ui, FILES);
+    sj__ext_list *e = SJ__EXT(ui, n, sj__ext_list);
+    sj_rect r = sj_get_rect(ui, FILES);
+    int sel = -1, top;
+    sj_bind_int(ui, FILES, &sel);
+    sj_bind_items(ui, FILES, t_items, 30);
+    sj_frame(ui);
+    CHECK_EQ(sj__item_count(ui, n), 30);
+    t_click_at(ui, r.x + 20, r.y + 5);
+    EXPECT(ui, SJ_CHANGE, FILES, 0);
+    CHECK_EQ(sel, 0);
+    t_key(ui, SJ_KEY_END, 0);
+    EXPECT(ui, SJ_CHANGE, FILES, 29);
+    CHECK(e->top > 0);                           /* scrolled so the last row shows */
+    top = e->top;
+    sj_push_mouse_move(ui, (int16_t)(r.x + 20), (int16_t)(r.y + 20));
+    sj_push_wheel(ui, 0, -120);
+    CHECK(e->top < top);
+    sj_push_wheel(ui, 0, -1200);
+    CHECK_EQ(e->top, 0);
+    t_click_at(ui, r.x + 20, r.y + 5);
+    t_clock += 100;                              /* a double click submits */
+    sj_push_mouse_button(ui, (int16_t)(r.x + 20), (int16_t)(r.y + 5), SJ_BUTTON_LEFT, 1, 0);
+    sj_push_mouse_button(ui, (int16_t)(r.x + 20), (int16_t)(r.y + 5), SJ_BUTTON_LEFT, 0, 0);
+    EXPECT(ui, SJ_CHANGE, FILES, 0);
+    EXPECT(ui, SJ_SUBMIT, FILES, 0);
+    sj_bind_items(ui, FILES, t_items, 3);        /* fewer items: the scroll comes back in range */
+    e->top = 500;
+    sj_frame(ui);
+    CHECK_EQ(e->top, 0);
+    sj_bind_items(ui, FILES, NULL, 0);
+    sj_frame(ui);
+    CHECK_EQ(sj__item_count(ui, n), 0);
+    sj_bind_int(ui, FILES, NULL);
+}
+
+static void test_tabs_and_scroll(void)
+{
+    sj_ctx *ui = t_open(&T, &gallery_layout, 560, 420, 256);
+    sj_rect first, deep, view;
+    CHECK_EQ(sj_get_rect(ui, FIRST).w, 0);       /* the second page is hidden */
+    CHECK(sj_get_rect(ui, SIZE).w > 0);
+    sj_focus(ui, PAGES);
+    t_key(ui, SJ_KEY_RIGHT, 0);
+    EXPECT(ui, SJ_CHANGE, PAGES, 1);
+    sj_frame(ui);
+    CHECK_EQ(sj_get_rect(ui, SIZE).w, 0);
+    first = sj_get_rect(ui, FIRST);
+    CHECK(first.w > 0);
+    view = sj__scroll_view(ui, t_node(ui, SCROLL));
+    sj_push_mouse_move(ui, (int16_t)(first.x + 5), (int16_t)(first.y + 5));
+    sj_push_wheel(ui, 0, 120);
+    sj_frame(ui);
+    CHECK(sj_get_rect(ui, FIRST).y < first.y);
+    CHECK_EQ(sj__hit(ui, view.x + 2, view.y - 1) == t_node(ui, FIRST), 0);
+    t_key(ui, SJ_KEY_TAB, 0);                    /* focus moves in: the area follows */
+    CHECK_EQ(ui->focus, t_node(ui, DEEP));
+    sj_frame(ui);
+    deep = sj_get_rect(ui, DEEP);
+    CHECK(deep.y >= view.y && deep.y + deep.h <= view.y + view.h);
+    sj_push_wheel(ui, 0, 100000);               /* clamped at the end, padding below */
+    sj_frame(ui);
+    deep = sj_get_rect(ui, DEEP);
+    CHECK_EQ(deep.y + deep.h + 6, view.y + view.h);
+    {                                            /* a press on the bar track pages up */
+        sj_rect bar = sj__scroll_track(ui, t_node(ui, SCROLL), 1);
+        int before = SJ__EXT(ui, t_node(ui, SCROLL), sj__ext_scroll)->sy;
+        CHECK(bar.w > 0);
+        t_click_at(ui, bar.x + bar.w / 2, bar.y + 2);
+        sj_frame(ui);
+        CHECK(SJ__EXT(ui, t_node(ui, SCROLL), sj__ext_scroll)->sy < before);
+    }
+    t_click_at(ui, sj_get_rect(ui, PAGES).x + 5, sj_get_rect(ui, PAGES).y + 5);
+    EXPECT(ui, SJ_CHANGE, PAGES, 0);
+    CHECK_EQ(ui->focus, t_node(ui, PAGES));
+}
+
+static void test_image_and_styles(void)
+{
+    static const uint32_t px[4] = { 0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u };
+    static const sj_image img = { 2, 2, 2, px };
+    sj_ctx *ui = t_open(&T, &gallery_layout, 560, 420, 256);
+    sj_rect r;
+    const sj__style *s;
+    sj_bind_int(ui, PAGES, NULL);
+    sj_focus(ui, PAGES);
+    t_key(ui, SJ_KEY_END, 0);
+    sj_set_image(ui, PICTURE, &img);
+    sj_frame(ui);
+    r = sj_get_rect(ui, PICTURE);
+    CHECK(r.w > 0 && r.h > 0);
+    CHECK_EQ(T.px[(r.y + r.h / 2) * 560 + r.x + r.w / 2] & 0xFFFFFF, 0xFF0000);
+    sj_set_image(ui, PICTURE, NULL);
+    sj_frame(ui);
+    CHECK(T.px[(r.y + r.h / 2) * 560 + r.x + r.w / 2] != 0xFF0000);
+
+    s = sj__style_of(ui, t_node(ui, QUIT));       /* warn : danger, on top of style button */
+    CHECK_EQ(s->radius, 12);
+    CHECK_EQ(s->bg, ui->theme->variant[SJ_STYLE_DANGER].s.bg);
+    CHECK_EQ(s->bg_hover, 0xFFE05545u);
+    sj_focus(ui, PAGES);
+    t_key(ui, SJ_KEY_HOME, 0);
+    sj_frame(ui);
+    s = sj__style_of(ui, t_node(ui, R_SMALL) - 2);  /* CARD's label */
+    r = sj_get_rect(ui, CARD);
+    CHECK_EQ(T.px[(r.y + 3) * 560 + r.x + r.w / 2], 0xE9EEF6);
+    (void)s;
+}
+
+static void test_compiled_out(void)
+{
+    static const sj_node_desc nodes[] = {
+        { SJ_K_WINDOW, 0, 0, 0, 0, 2, 0xFFFF, 0xFFFF, 0, 100, 100, {0, 0, 0, 0}, 0, 0, 0 },
+        { SJ_K_RADIO,  0, 0, 0, 0, 2, 0,      0xFFFF, 0, -1, -1,  {0, 0, 0, 0}, 0, 0, 0 },
+    };
+    static const sj_layout_static L = { SJ_FORMAT_VERSION, 2, 0, nodes, NULL, "", 1, NULL, 0 };
+    sj_ctx *ui = t_open(&T, NULL, 100, 100, 256);
+    CHECK_EQ(sj_load_static(ui, &L), 0);         /* a radio outside a group */
+    CHECK(sj_error(ui) != NULL);
+}
+
 int main(void)
 {
     test_init();
@@ -592,6 +813,12 @@ int main(void)
     test_scroll();
     test_font_engine();
     test_tab_and_blink();
+    test_radio();
+    test_dropdown();
+    test_list();
+    test_tabs_and_scroll();
+    test_image_and_styles();
+    test_compiled_out();
     printf("unit: %d checks, %d failed\n", t_checks, t_fails);
     return t_fails != 0;
 }

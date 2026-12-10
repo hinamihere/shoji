@@ -13,6 +13,12 @@ static int sj__is_container(unsigned kind)
     return (sj__traits(kind) & SJ__T_CONTAINER) != 0;
 }
 
+/* Containers that stack their children: row-wise or column-wise. */
+static int sj__is_row(const sj_node_desc *d)
+{
+    return d->kind == SJ_K_ROW || (d->kind == SJ_K_RADIOGROUP && (d->flags & SJ_F_ROW));
+}
+
 /* min (k = 0) or max (k = 2) along an axis (0 = x, 1 = y), physical px */
 static int sj__minmax(const sj_ctx *c, unsigned i, int k, int axis, int none)
 {
@@ -28,8 +34,16 @@ static void sj__measure(sj_ctx *c, unsigned i)
     const sj_node_desc *d = &c->desc[i];
     sj__node *N = &c->nodes[i];
     int w = 0, h = 0;
+#ifndef SJ_NO_SCROLL
+    if (d->kind == SJ_K_SCROLL) sj__scroll_measure(c, i, &w, &h);
+    else
+#endif
+#ifndef SJ_NO_TABS
+    if (d->kind == SJ_K_TABS) sj__tabs_measure(c, i, &w, &h);
+    else
+#endif
     if (sj__is_container(d->kind)) {
-        int row = d->kind == SJ_K_ROW, main = 0, cross = 0, k = 0;
+        int row = sj__is_row(d), main = 0, cross = 0, k = 0;
         unsigned j;
         for (j = i + 1; j < d->end; j = c->desc[j].end) {
             const sj__node *C = &c->nodes[j];
@@ -105,7 +119,7 @@ static void sj__arrange(sj_ctx *c, unsigned i)
 {
     const sj_node_desc *d = &c->desc[i];
     const sj__node *N = &c->nodes[i];
-    int row = d->kind == SJ_K_ROW;
+    int row = sj__is_row(d);
     int x0 = N->x + sj__px(c, d->pad[3]), y0 = N->y + sj__px(c, d->pad[0]);
     int iw = SJ__MAX(N->w - sj__px(c, d->pad[1]) - sj__px(c, d->pad[3]), 0);
     int ih = SJ__MAX(N->h - sj__px(c, d->pad[0]) - sj__px(c, d->pad[2]), 0);
@@ -184,8 +198,17 @@ static void sj__layout(sj_ctx *c)
             continue;
         }
         if (N->dirty & SJ__D_ARRANGE) {
+            unsigned kind = c->desc[i].kind;
             N->dirty &= (uint8_t)~SJ__D_ARRANGE;
-            if (sj__is_container(c->desc[i].kind)) {
+            if (sj__is_container(kind)) {
+#ifndef SJ_NO_SCROLL
+                if (kind == SJ_K_SCROLL) sj__scroll_arrange(c, i);
+                else
+#endif
+#ifndef SJ_NO_TABS
+                if (kind == SJ_K_TABS) sj__tabs_arrange(c, i);
+                else
+#endif
                 sj__arrange(c, i);
                 c->stats.arranged++;
             }

@@ -300,11 +300,12 @@ int sj_poll(sj_ctx *c, sj_event *ev)
 
 /* ---- binding ----------------------------------------------------------------------------- */
 
+/* every kind with SJ__T_INT keeps own first in its ext */
 static int *sj__value_ptr(sj_ctx *c, unsigned i)
 {
     const sj__node *N = &c->nodes[i];
     if (N->bind && c->binds[N->bind - 1].kind == SJ__B_INT) return (int *)c->binds[N->bind - 1].ptr;
-    return &((sj__ext_value *)(void *)(c->ext + (size_t)N->ext * 4))->own;
+    return &((sj__ext_value *)(void *)(c->ext + (size_t)N->ext * 8))->own;
 }
 
 static const char *sj__node_text(const sj_ctx *c, unsigned i, int *len)
@@ -331,7 +332,21 @@ static const char *sj__node_text(const sj_ctx *c, unsigned i, int *len)
 static int sj__bind_kind_ok(const sj_ctx *c, unsigned i, int kind)
 {
     unsigned t = sj__traits(c->desc[i].kind);
+    if (kind == SJ__B_ITEMS) return c->desc[i].kind == SJ_K_LIST || c->desc[i].kind == SJ_K_DROPDOWN;
     return kind == SJ__B_INT ? (t & SJ__T_INT) != 0 : (t & SJ__T_TEXT) != 0;
+}
+
+/* Items live in the widget's ext, not in node.bind: a list binds an int too. */
+static void sj__attach_items(sj_ctx *c, unsigned i, const sj__binding *b)
+{
+#ifndef SJ_NO_LIST
+    sj__ext_list *e = SJ__EXT(c, i, sj__ext_list);
+    e->items = b ? (const char *const *)b->ptr : NULL;
+    e->count = b ? (int32_t)b->size : 0;
+    sj__mark(c, i, SJ__D_TOUCHED);
+#else
+    (void)c; (void)i; (void)b;
+#endif
 }
 
 static void sj__bind(sj_ctx *c, int id, int kind, void *ptr, size_t size)
@@ -342,32 +357,42 @@ static void sj__bind(sj_ctx *c, int id, int kind, void *ptr, size_t size)
     if (!c) return;
     node = sj__find(c, id);
     if (node != SJ__NONE && !sj__bind_kind_ok(c, node, kind)) {
-        SJ_LOG("cannot bind %s to widget %d", kind == SJ__B_INT ? "an int" : "text", id);
+        SJ_LOG("cannot bind %s to widget %d", kind == SJ__B_INT ? "an int" : kind == SJ__B_TEXT ? "text"
+               : "items", id);
         return;
     }
     for (k = 0; k < SJ_MAX_BINDINGS; k++)
-        if (c->binds[k].kind != SJ__B_FREE && c->binds[k].id == id) { b = &c->binds[k]; break; }
+        if (c->binds[k].kind != SJ__B_FREE && c->binds[k].id == id &&
+            (c->binds[k].kind == SJ__B_ITEMS) == (kind == SJ__B_ITEMS)) { b = &c->binds[k]; break; }
     if (!b && ptr)
         for (k = 0; k < SJ_MAX_BINDINGS; k++)
             if (c->binds[k].kind == SJ__B_FREE) { b = &c->binds[k]; break; }
-    if (!b) {
-        if (ptr) SJ_LOG("all %d bindings are in use", SJ_MAX_BINDINGS);
-        if (node != SJ__NONE) { c->nodes[node].bind = 0; sj__mark(c, node, SJ__D_TOUCHED); }
-        return;
-    }
-    if (!ptr) {                                   /* binding NULL unbinds */
-        b->kind = SJ__B_FREE;
-        if (node != SJ__NONE) { c->nodes[node].bind = 0; sj__mark(c, node, SJ__D_TOUCHED); }
+    if (!b || !ptr) {                             /* binding NULL unbinds */
+        if (!b && ptr) SJ_LOG("all %d bindings are in use", SJ_MAX_BINDINGS);
+        if (b) b->kind = SJ__B_FREE;
+        if (node == SJ__NONE) return;
+        if (kind == SJ__B_ITEMS) sj__attach_items(c, node, NULL);
+        else { c->nodes[node].bind = 0; sj__mark(c, node, SJ__D_TOUCHED); }
         return;
     }
     b->ptr = ptr; b->size = size; b->id = id; b->kind = (uint8_t)kind; b->node = node;
-    if (node != SJ__NONE) {
+    if (node != SJ__NONE && kind == SJ__B_ITEMS) {
+        sj__attach_items(c, node, b);
+    } else if (node != SJ__NONE) {
         c->nodes[node].bind = (uint8_t)(k + 1);
         sj__mark(c, node, SJ__D_TOUCHED);
     }
 }
 
 void sj_bind_int(sj_ctx *c, int id, int *value) { sj__bind(c, id, SJ__B_INT, value, 0); }
+
+void sj_bind_items(sj_ctx *c, int id, const char *const *items, int count)
+{
+    union { const char *const *c; void *p; } u;   /* kept const: read, never written */
+    u.c = items;
+    if (count <= 0) count = 0;
+    sj__bind(c, id, SJ__B_ITEMS, items || count ? u.p : NULL, (size_t)count);
+}
 
 void sj_bind_text(sj_ctx *c, int id, char *buf, size_t size)
 {
@@ -387,7 +412,45 @@ void sj_touch(sj_ctx *c, int id)
 
 static size_t sj__ext_size(unsigned kind)
 {
-    return (kind == SJ_K_CHECKBOX || kind == SJ_K_SLIDER) ? sizeof(sj__ext_value) : 0;
+    size_t n = 0;
+    switch (kind) {
+    case SJ_K_CHECKBOX: case SJ_K_SLIDER: case SJ_K_RADIOGROUP: n = sizeof(sj__ext_value); break;
+    case SJ_K_SCROLL:   n = sizeof(sj__ext_scroll); break;
+    case SJ_K_LIST: case SJ_K_DROPDOWN: n = sizeof(sj__ext_list); break;
+    case SJ_K_TABS:     n = sizeof(sj__ext_tabs); break;
+    case SJ_K_IMAGE:    n = sizeof(sj__ext_image); break;
+    default: break;
+    }
+    return (n + 7) & ~(size_t)7;              /* ext slots are 8 bytes: some hold pointers */
+}
+
+/* Kinds this build leaves out. */
+static int sj__kind_off(unsigned kind)
+{
+    switch (kind) {
+#ifdef SJ_NO_TEXTFIELD
+    case SJ_K_TEXTFIELD: return 1;
+#endif
+#ifdef SJ_NO_SLIDER
+    case SJ_K_SLIDER: return 1;
+#endif
+#ifdef SJ_NO_RADIO
+    case SJ_K_RADIOGROUP: case SJ_K_RADIO: return 1;
+#endif
+#ifdef SJ_NO_SCROLL
+    case SJ_K_SCROLL: return 1;
+#endif
+#ifdef SJ_NO_LIST
+    case SJ_K_LIST: case SJ_K_DROPDOWN: return 1;
+#endif
+#ifdef SJ_NO_TABS
+    case SJ_K_TABS: case SJ_K_TAB: return 1;
+#endif
+#ifdef SJ_NO_IMAGE
+    case SJ_K_IMAGE: return 1;
+#endif
+    default: return 0;
+    }
 }
 
 static int sj__check_layout(sj_ctx *c, const sj_layout_static *L)
@@ -408,6 +471,18 @@ static int sj__check_layout(sj_ctx *c, const sj_layout_static *L)
         const sj_node_desc *d = &L->nodes[i];
         unsigned p = d->parent;
         if (d->kind >= SJ_K_COUNT) { sj__error(c, "node %d: unknown kind", NULL, (long)i); return 0; }
+        if (sj__kind_off(d->kind)) {
+            sj__error(c, "node %d: this build leaves out its kind (an SJ_NO_ switch)", NULL, (long)i);
+            return 0;
+        }
+        if (i && ((d->kind == SJ_K_RADIO) != (L->nodes[d->parent].kind == SJ_K_RADIOGROUP) ||
+                  (d->kind == SJ_K_TAB) != (L->nodes[d->parent].kind == SJ_K_TABS) ||
+                  (L->nodes[d->parent].kind == SJ_K_SCROLL && (i != d->parent + 1u ||
+                                                                d->end != L->nodes[d->parent].end)))) {
+            sj__error(c, "node %d: a radio needs a radio group, a tab needs tabs and a scroll one child",
+                      NULL, (long)i);
+            return 0;
+        }
         if (i == 0) {
             if (d->kind != SJ_K_WINDOW || p != SJ__NONE || d->end != n) {
                 sj__error(c, "node 0 must be the window and contain everything", NULL, 0);
@@ -431,7 +506,8 @@ static int sj__check_layout(sj_ctx *c, const sj_layout_static *L)
             sj__error(c, "node %d: args out of range", NULL, (long)i);
             return 0;
         }
-        if (d->style >= SJ_STYLE_COUNT || d->id < 0) {
+        if (d->style >= SJ_STYLE_COUNT + L->n_styles || d->id < 0 ||
+            (d->style >= SJ_STYLE_COUNT && !L->styles)) {
             sj__error(c, "node %d: bad style or id", NULL, (long)i);
             return 0;
         }
@@ -442,7 +518,7 @@ static int sj__check_layout(sj_ctx *c, const sj_layout_static *L)
 int sj_load_static(sj_ctx *c, const sj_layout_static *L)
 {
     unsigned i, n, named = 0, cap = 8, k;
-    size_t ext_bytes = 4;
+    size_t ext_bytes = 8;
     if (!c) return 0;
     if (!sj__check_layout(c, L)) return 0;
     n = L->n_nodes;
@@ -469,11 +545,14 @@ int sj_load_static(sj_ctx *c, const sj_layout_static *L)
     c->dyn = c->lo;
     c->desc = L->nodes; c->args = L->args; c->n_args = L->n_args;
     c->strings = L->strings ? L->strings : ""; c->strings_size = L->strings_size;
+    c->user_styles = L->styles; c->n_user_styles = L->n_styles;
+    memset(c->styles, 0, sizeof c->styles);       /* resolved styles may name the old ones */
+    c->popup = SJ__NONE;
     c->idmap_mask = cap - 1;
     memset(c->idmap, 0, cap * sizeof(uint16_t));
     memset(c->ext, 0, ext_bytes);
 
-    ext_bytes = 4;
+    ext_bytes = 8;
     for (i = 0; i < n; i++) {
         const sj_node_desc *d = &L->nodes[i];
         sj__node *N = &c->nodes[i];
@@ -483,7 +562,7 @@ int sj_load_static(sj_ctx *c, const sj_layout_static *L)
         if (d->flags & SJ_F_DISABLED) N->state |= SJ__S_DIS;
         if (i && (c->nodes[d->parent].state & (SJ__S_DIS | SJ__S_DIS_INH))) N->state |= SJ__S_DIS_INH;
         if (sj__ext_size(d->kind)) {
-            N->ext = (uint16_t)(ext_bytes / 4);
+            N->ext = (uint16_t)(ext_bytes / 8);
             ext_bytes += sj__ext_size(d->kind);
         }
         if (d->id) {
@@ -507,7 +586,9 @@ int sj_load_static(sj_ctx *c, const sj_layout_static *L)
         sj__binding *b = &c->binds[k];
         if (b->kind == SJ__B_FREE) continue;
         b->node = sj__find(c, b->id);
-        if (b->node != SJ__NONE && sj__bind_kind_ok(c, b->node, b->kind)) {
+        if (b->node != SJ__NONE && b->kind == SJ__B_ITEMS && sj__bind_kind_ok(c, b->node, b->kind)) {
+            sj__attach_items(c, b->node, b);
+        } else if (b->node != SJ__NONE && sj__bind_kind_ok(c, b->node, b->kind)) {
             c->nodes[b->node].bind = (uint8_t)(k + 1);
             c->nodes[b->node].dirty |= SJ__D_TOUCHED;
         } else {
@@ -618,6 +699,23 @@ static void sj__drop_state_in(sj_ctx *c, unsigned root)
         c->key_press = 0;
     }
     if (c->hot != SJ__NONE && sj__inside(c, c->hot, root)) c->hot = SJ__NONE;
+#ifndef SJ_NO_LIST
+    if (c->popup != SJ__NONE && sj__inside(c, c->popup, root)) sj__popup_close(c);
+#endif
+}
+
+void sj_set_image(sj_ctx *c, int id, const sj_image *img)
+{
+    uint16_t i;
+    if (!c) return;
+    i = sj__find(c, id);
+    if (i == SJ__NONE || c->desc[i].kind != SJ_K_IMAGE) { SJ_LOG("sj_set_image: no image %d", id); return; }
+#ifndef SJ_NO_IMAGE
+    SJ__EXT(c, i, sj__ext_image)->img = img;
+    sj__mark(c, i, SJ__D_TOUCHED);
+#else
+    (void)img;
+#endif
 }
 
 void sj_show(sj_ctx *c, int id, int on)
@@ -715,7 +813,15 @@ static uint16_t sj__hit(const sj_ctx *c, int x, int y)
             i = c->desc[i].end;
             continue;
         }
-        best = (uint16_t)i++;
+        best = (uint16_t)i;
+#ifndef SJ_NO_SCROLL
+        if (c->desc[i].kind == SJ_K_SCROLL &&
+            (sj__scroll_bar_at(c, i, x, y) || !sj__in_rect(sj__scroll_view(c, i), x, y))) {
+            i = c->desc[i].end;
+            continue;
+        }
+#endif
+        i++;
     }
     return best;
 }
@@ -746,11 +852,17 @@ static void sj__set_focus(sj_ctx *c, uint16_t n, int visible)
         return;
     }
     sj__cancel_key_press(c);
+#ifndef SJ_NO_LIST
+    sj__popup_close(c);
+#endif
     if (c->focus != SJ__NONE) sj__mark(c, c->focus, SJ__D_PAINT);
     if (n != SJ__NONE) sj__mark(c, n, SJ__D_PAINT);
     sj__edit_focus(c, c->focus, n, visible);
     c->focus = n;
     c->focus_visible = (uint8_t)!!visible;
+#ifndef SJ_NO_SCROLL
+    if (visible && n != SJ__NONE) sj__scroll_to(c, n);
+#endif
 }
 
 static void sj__flush_move(sj_ctx *c)
@@ -760,12 +872,19 @@ static void sj__flush_move(sj_ctx *c)
     c->move_pending = 0;
     if (!c->n) return;
     h = c->mouse_in ? sj__hit(c, c->mx, c->my) : SJ__NONE;
+#ifndef SJ_NO_LIST
+    if (c->popup != SJ__NONE && c->mouse_in && sj__in_rect(c->popup_r, c->mx, c->my)) {
+        h = SJ__NONE;                             /* the popup covers what is under it */
+        if (c->active == SJ__NONE) sj__popup_move(c);
+    }
+#endif
     if (c->active != SJ__NONE && !c->key_press) {
         sj__w_drag(c, c->active);
         sj__set_hot(c, h == c->active ? h : SJ__NONE);
     } else {
         sj__set_hot(c, h);
     }
+    if (c->hot != SJ__NONE) sj__w_hover(c, c->hot);
 }
 
 /* Next (dir > 0) or previous Tab stop in document order, wrapping. */
@@ -866,6 +985,13 @@ void sj_push_mouse_button(sj_ctx *c, int16_t x, int16_t y, int button, int down,
         c->click_time = now; c->click_x = x; c->click_y = y;
         sj__cancel_key_press(c);
         if (c->active != SJ__NONE) return;           /* already captured */
+#ifndef SJ_NO_LIST
+        if (c->popup != SJ__NONE) {                  /* a press anywhere ends the popup */
+            if (sj__in_rect(c->popup_r, x, y)) sj__popup_pick(c, sj__popup_row_at(c, x, y));
+            else sj__popup_close(c);
+            return;
+        }
+#endif
         h = sj__hit(c, x, y);
         if (h == SJ__NONE || sj__disabled(c, h)) return;
         if (sj__traits(c->desc[h].kind) & SJ__T_FOCUS) sj__set_focus(c, h, 0);
@@ -883,6 +1009,25 @@ void sj_push_mouse_button(sj_ctx *c, int16_t x, int16_t y, int button, int down,
         sj__w_release(c, a, sj__hit(c, x, y) == a);
         sj__set_hot(c, sj__hit(c, x, y));
     }
+}
+
+/* The innermost widget under the pointer that can still scroll takes it. */
+void sj_push_wheel(sj_ctx *c, int dx, int dy)
+{
+    uint16_t h;
+    if (!c || !c->n || (!dx && !dy)) return;
+    sj__flush_move(c);
+    if (!c->mouse_in || c->active != SJ__NONE) return;
+#ifndef SJ_NO_LIST
+    if (c->popup != SJ__NONE) {
+        if (sj__in_rect(c->popup_r, c->mx, c->my)) sj__popup_wheel(c, dy);
+        c->move_pending = 1;
+        return;
+    }
+#endif
+    for (h = sj__hit(c, c->mx, c->my); h != SJ__NONE; h = c->desc[h].parent)
+        if (!sj__disabled(c, h) && sj__w_wheel(c, h, dx, dy)) break;
+    c->move_pending = 1;
 }
 
 void sj_push_key(sj_ctx *c, int key, int mods, int state)
@@ -930,6 +1075,9 @@ void sj_push_focus(sj_ctx *c, int focused)
         if (focused) sj__edit_wake(c);
     }
     if (focused) return;
+#ifndef SJ_NO_LIST
+    sj__popup_close(c);
+#endif
     if (c->active != SJ__NONE) {             /* window lost the focus mid-press */
         uint16_t a = c->active;
         int keyed = c->key_press;

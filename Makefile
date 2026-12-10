@@ -23,7 +23,7 @@ $(O)/%.sj.h: examples/%.sj $(O)/sj2c
 	$(O)/sj2c -o $@ $<
 
 # Tests do not use -Wconversion: it targets the library, not test code.
-$(O)/%: tests/%.c tests/test.h shoji.h $(O)/settings.sj.h
+$(O)/%: tests/%.c tests/test.h shoji.h $(O)/settings.sj.h $(O)/gallery.sj.h
 	@mkdir -p $(O) build/images
 	$(CC) $(filter-out -Wconversion -Wsign-conversion,$(WARN)) $(CFLAGS) $(CFLAGS_EXTRA) -I$(O) -o $@ $<
 
@@ -33,7 +33,14 @@ $(O)/lib.o: shoji.h
 	printf '#define SHOJI_IMPLEMENTATION\n#define SJ_NO_BACKEND\n#include "shoji.h"\n' | \
 		$(CC) $(WARN) $(CFLAGS) $(CFLAGS_EXTRA) -I. -x c -c -o $@ -
 
-check: $(O)/lib.o $(TESTS) $(O)/sj2c
+# With every widget switched off: the SJ_NO_ switches keep compiling.
+$(O)/lib-min.o: shoji.h
+	@mkdir -p $(O)
+	printf '#define SHOJI_IMPLEMENTATION\n#define SJ_NO_BACKEND\n#include "shoji.h"\n' | \
+		$(CC) $(WARN) $(CFLAGS) $(CFLAGS_EXTRA) -DSJ_NO_TEXTFIELD -DSJ_NO_SLIDER -DSJ_NO_RADIO \
+		-DSJ_NO_SCROLL -DSJ_NO_LIST -DSJ_NO_TABS -DSJ_NO_IMAGE -I. -x c -c -o $@ -
+
+check: $(O)/lib.o $(O)/lib-min.o $(TESTS) $(O)/sj2c
 	$(O)/unit
 	$(O)/golden
 	tests/sj2c.sh $(O)/sj2c
@@ -50,17 +57,18 @@ dist-check:
 
 X11LIBS = -lX11 -lXext -lfontconfig -lm
 
-examples: $(O)/settings
+examples: $(O)/settings $(O)/gallery
 
 $(O)/settings: examples/settings.c shoji.h backends/shoji_x11.h $(O)/settings.sj.h
 	@mkdir -p $(O)
 	$(CC) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $(CFLAGS_EXTRA) -I. -Ibackends -I$(O) -o $@ examples/settings.c $(X11LIBS)
 
-size: shoji.h
+$(O)/gallery: examples/gallery.c shoji.h backends/shoji_x11.h $(O)/gallery.sj.h
 	@mkdir -p $(O)
-	printf '#define SHOJI_IMPLEMENTATION\n#define SJ_NO_BACKEND\n#define NDEBUG\n#include "shoji.h"\n' | \
-		$(CC) -std=c99 -Os -I. -x c -c -o $(O)/size.o -
-	size $(O)/size.o
+	$(CC) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $(CFLAGS_EXTRA) -I. -Ibackends -I$(O) -o $@ examples/gallery.c $(X11LIBS)
+
+size: shoji.h
+	tools/size.sh "$(CC)" $(O)
 
 clean:
 	rm -rf build

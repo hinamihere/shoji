@@ -31,7 +31,22 @@ expect_error 'window { label "a" width 9000 }'        '1:26: error: the width mu
 expect_error 'window { padding 1 2 3 }'               '1:24: error: padding takes 1, 2 or 4 numbers'
 expect_error 'window { label "\q" }'                  '1:16: error: unknown escape \q'
 expect_error 'window { label "a" style fancy }'       '1:26: error: unknown style'
-expect_error 'window { radio R "a" }'                 "1:10: error: 'radio' is not supported yet"
+expect_error 'window { radio R "a" }'                 '1:10: error: a radio belongs in radios { }'
+expect_error 'window { radios R { label "a" } }'      '1:21: error: radios { } holds only radio'
+expect_error 'window { radios R { radio "a" value 1 radio "b" value 1 } }' '1:59: error: two radios in R have the value 1'
+expect_error 'window { radios R { radio "a" checked radio "b" checked } }' '1:59: error: more than one radio in R is checked'
+expect_error 'window { scroll { label "a" label "b" } }' '1:29: error: a scroll holds one widget'
+expect_error 'window { scroll { } }'                  '1:21: error: a scroll needs a widget inside'
+expect_error 'window { tabs T { label "a" } }'        '1:19: error: tabs { } holds only tab'
+expect_error 'window { list L { label "a" } }'        '1:19: error: expected item or'
+expect_error 'window { item "a" }'                    "1:10: error: 'item' belongs in a list or dropdown"
+expect_error 'style s { bg #12 } window {}'           '1:14: error: a color is #rgb, #rrggbb or #rrggbbaa'
+expect_error 'style s { hover { fg #fff } } window {}' '1:19: error: only bg can change on hover'
+expect_error 'style s { bg #fff bg #000 } window {}'  "1:19: error: 'bg' given twice"
+expect_error 'style s {} style s {} window {}'        '1:18: error: style s is defined twice'
+expect_error 'style s : nope {} window {}'            '1:11: error: unknown base style'
+expect_error 'window {} style s {}'                   '1:11: error: styles must come before the window'
+expect_error 'style s { font x } window {}'           "1:11: error: 'font' in a style is not supported yet"
 expect_error 'window {} window {}'                    '1:11: error: only one window per file'
 expect_error 'window { label "a"'                     '2:1: error: missing'
 expect_error 'shoji 2 window {}'                      '1:1: error: unknown format version'
@@ -42,6 +57,10 @@ checks=$((checks + 1))
 cat > "$dir/all.sj" <<'SJ'
 shoji 1
 // comment
+style button { radius 2 inset 4 10 }
+style warn : danger { bg #c33 fg #ffffffee border #000 2 hover { bg #d44 } pressed { bg #a22 } }
+style big : warn { fontsize 20 accent #0af }
+style primary { radius 9 }
 window "All \u{2014} \"features\"" {
     size 320 fill  noresize  padding 4 8  gap 2  align between stretch
     row ROW_1 grow 2 {
@@ -55,6 +74,15 @@ window "All \u{2014} \"features\"" {
     textfield T_1 placeholder "type"
     checkbox C_1 "c" checked
     spacer grow 3
+    separator
+    radios R_1 horizontal { radio "a" radio R_B "b" value 7 checked }
+    scroll SC both { column { label "in" } }
+    list L_1 rows 3 placeholder "none" { item "one" item "two" }
+    list L_2
+    dropdown D_1 style big { item "x" item "y" }
+    tabs TB grow 1 { tab "One" { label "1" } tab "Two" TAB_2 { padding 4 label "2" } }
+    image IMG size 32 32
+    button B_3 "Warn" style warn
 }
 SJ
 if "$sj2c" -o "$dir/all.sj.h" "$dir/all.sj" &&
@@ -62,6 +90,8 @@ if "$sj2c" -o "$dir/all.sj.h" "$dir/all.sj" &&
    ${CC:-cc} -std=c99 -pedantic -Wall -Werror -I. -I"$dir" -fsyntax-only "$dir/use.c"; then
     grep -qF '{-10, 10, 2, 4}' "$dir/all.sj.h" 2>/dev/null || grep -qF '10, 20, 0, 40, -10, 10, 2, 4' "$dir/all.sj.h" ||
         { echo "sj2c: unexpected args in all.sj.h"; fails=$((fails + 1)); }
+    grep -qF 'all_styles, ' "$dir/all.sj.h" ||
+        { echo "sj2c: no styles in all.sj.h"; fails=$((fails + 1)); }
 else
     echo "sj2c: all.sj did not compile"; fails=$((fails + 1))
 fi

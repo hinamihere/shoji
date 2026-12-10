@@ -206,6 +206,26 @@ static void sj__raster_icon(sj_ctx *c, const sj__cmd *k)
     }
 }
 
+#ifndef SJ_NO_IMAGE
+/* Nearest-neighbour scaled to the command's rect, straight alpha. */
+static void sj__raster_image(sj_ctx *c, const sj__cmd *k, const sj_image *img)
+{
+    sj_rect r;
+    int x, y;
+    if (!sj__clip_cmd(c, k, &r) || img->w <= 0 || img->h <= 0) return;
+    for (y = r.y; y < r.y + r.h; y++) {
+        const uint32_t *row = img->pixels + (size_t)((int64_t)(y - k->y) * img->h / k->h) * (size_t)img->stride;
+        sj__pixel *p = sj__pixel_at(c, r.x, y);
+        for (x = r.x; x < r.x + r.w; x++, p++) {
+            uint32_t s = row[(int64_t)(x - k->x) * img->w / k->w];
+            unsigned a = s >> 24;
+            if (a == 255) *p = s & 0x00FFFFFFu;
+            else if (a) *p = sj__blend(*p, s, sj__a256(a));
+        }
+    }
+}
+#endif
+
 static void sj__raster_clip(sj_ctx *c, const sj__cmd *k)
 {
     sj__raster *R = &c->r;
@@ -236,6 +256,9 @@ static void sj__dl_flush(sj_ctx *c)
         case SJ__OP_BORDER: sj__raster_round(c, k, k->b); break;
         case SJ__OP_TEXT:   sj__raster_text(c, k, &c->dl[i + 1].text); i++; break;
         case SJ__OP_ICON:   sj__raster_icon(c, k); break;
+#ifndef SJ_NO_IMAGE
+        case SJ__OP_IMAGE:  sj__raster_image(c, k, c->dl[i + 1].img); i++; break;
+#endif
         default:            sj__raster_clip(c, k); break;
         }
         i++;
@@ -306,6 +329,15 @@ static void sj__dl_icon(sj_ctx *c, sj_rect r, int icon, uint32_t color)
     k->c = color;
 }
 
+#ifndef SJ_NO_IMAGE
+static void sj__dl_image(sj_ctx *c, sj_rect r, const sj_image *img)
+{
+    sj__cmd *k;
+    if (!img || !img->pixels || r.w <= 0 || r.h <= 0 || !(k = sj__dl_add(c, SJ__OP_IMAGE, r, 2, 1))) return;
+    ((sj__slot *)(void *)k)[1].img = img;
+}
+#endif
+
 static void sj__dl_clip_push(sj_ctx *c, sj_rect r) { sj__dl_add(c, SJ__OP_CLIP_PUSH, r, 1, 0); }
 
 static void sj__dl_clip_pop(sj_ctx *c)
@@ -333,13 +365,49 @@ static void sj__render(sj_ctx *c)
         c->r.clip = R;
         c->r.depth = 0;
         c->r.overflow = 0;
+#ifndef SJ_NO_SCROLL
+        int depth = 0;
+        uint16_t open[SJ__SCROLL_NEST];           /* scroll areas being drawn, innermost last */
+        sj_rect cull[SJ__SCROLL_NEST + 1];
+        cull[0] = R;
+#endif
         while (i < c->n) {
             sj_rect b;
+#ifndef SJ_NO_SCROLL
+            while (depth && i >= c->desc[open[depth - 1]].end) {
+                sj__dl_clip_pop(c);
+                c->dl_cull = cull[--depth];
+                sj__scroll_bars(c, open[depth]);
+            }
+#endif
             if (c->nodes[i].state & SJ__S_HIDDEN) { i = c->desc[i].end; continue; }
-            b = sj__intersect(sj__inflate(sj__node_rect(c, i), out), R);
+            b = sj__intersect(sj__inflate(sj__node_rect(c, i), out), c->dl_cull);
             if (b.w > 0 && b.h > 0) sj__w_draw(c, i);
+#ifndef SJ_NO_SCROLL
+            if (c->desc[i].kind == SJ_K_SCROLL) {
+                sj_rect v = sj__intersect(sj__scroll_view(c, i), c->dl_cull);
+                if (v.w <= 0 || v.h <= 0 || depth == SJ__SCROLL_NEST) {
+                    if (b.w > 0 && b.h > 0) sj__scroll_bars(c, i);
+                    i = c->desc[i].end;
+                    continue;
+                }
+                sj__dl_clip_push(c, v);
+                open[depth++] = (uint16_t)i;
+                cull[depth] = c->dl_cull = v;
+            }
+#endif
             i++;
         }
+#ifndef SJ_NO_SCROLL
+        while (depth) {
+            sj__dl_clip_pop(c);
+            c->dl_cull = cull[--depth];
+            sj__scroll_bars(c, open[depth]);
+        }
+#endif
+#ifndef SJ_NO_LIST
+        if (c->popup != SJ__NONE) sj__popup_draw(c);
+#endif
         sj__dl_flush(c);
         c->stats.rects++;
         c->stats.pixels += (unsigned long)sj__area(R);

@@ -712,7 +712,15 @@ static void sj__x_handle(sj_ctx *ui, XEvent *ev, sj__x_batch *b)
         int button = bt == Button1 ? SJ_BUTTON_LEFT : bt == Button2 ? SJ_BUTTON_MIDDLE :
                      bt == Button3 ? SJ_BUTTON_RIGHT : 0;
         sj__x.last_time = ev->xbutton.time;
-        if (!button) break;                  /* wheel: no scroll in the core yet */
+        if (bt >= 4 && bt <= 7) {            /* wheel: one notch per press, 4 up 5 down 6 left 7 right */
+            if (ev->type != ButtonPress) break;
+            sj__x_flush_motion(ui, b);
+            sj_push_mouse_move(ui, (int16_t)ev->xbutton.x, (int16_t)ev->xbutton.y);
+            if (bt <= 5 && (ev->xbutton.state & ShiftMask)) bt += 2;   /* Shift+wheel goes sideways */
+            sj_push_wheel(ui, bt == 6 ? -120 : bt == 7 ? 120 : 0, bt == 4 ? -120 : bt == 5 ? 120 : 0);
+            break;
+        }
+        if (!button) break;
         sj__x_flush_motion(ui, b);
         sj_push_mouse_button(ui, (int16_t)ev->xbutton.x, (int16_t)ev->xbutton.y, button,
                              ev->type == ButtonPress, sj__x_mods(ev->xbutton.state));
