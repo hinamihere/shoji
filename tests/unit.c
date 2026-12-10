@@ -295,6 +295,39 @@ static void test_keyboard(void)
     EXPECT(ui, SJ_SUBMIT, ID_NAME, 0);
 }
 
+/* punctuation is typing in a text field and a shortcut elsewhere */
+static void test_punctuation(void)
+{
+    sj_ctx *ui = t_open(&T, &settings_layout, 400, 300, 256);
+    t_key(ui, SJ_KEY_SLASH, 0);
+    EXPECT(ui, SJ_KEY, 0, SJ_KEY_SLASH);
+    sj_focus(ui, ID_NAME);
+    t_key(ui, SJ_KEY_SLASH, SJ_MOD_SHIFT);
+    t_key(ui, SJ_KEY_MINUS, 0);
+    EXPECT_NONE(ui);
+    t_key(ui, SJ_KEY_COMMA, SJ_MOD_CTRL);
+    EXPECT(ui, SJ_KEY, ID_NAME, SJ_KEY_COMMA);
+}
+
+static void test_layout_event(void)
+{
+    sj_ctx *ui = t_open(&T, &settings_layout, 400, 300, 256);
+    sj_surface s;
+    sj_frame(ui);                                /* nothing moved */
+    EXPECT_NONE(ui);
+    sj_set_text(ui, ID_NAME, "same size");       /* text fields keep their size */
+    sj_frame(ui);
+    EXPECT_NONE(ui);
+    s.pixels = T.px; s.stride = 300 * 4; s.x0 = 0; s.y0 = 0; s.w = 300; s.h = 300;
+    sj_push_resize(ui, 300, 300, 256, &s);
+    sj_frame(ui);
+    sj_show(ui, ID_SAVE, 0);
+    sj_frame(ui);
+    EXPECT(ui, SJ_LAYOUT, 0, 0);                 /* unread ones merge */
+    EXPECT_NONE(ui);
+    CHECK_EQ(sj_get_rect(ui, ID_SAVE).w, 0);
+}
+
 static void test_double_click(void)
 {
     sj_ctx *ui = t_open(&T, &settings_layout, 400, 300, 256);
@@ -743,6 +776,8 @@ static void test_tabs_and_scroll(void)
         sj_frame(ui);
         CHECK(SJ__EXT(ui, t_node(ui, SCROLL), sj__ext_scroll)->sy < before);
     }
+    EXPECT(ui, SJ_LAYOUT, 0, 0);                 /* one for the page and every scroll */
+    EXPECT_NONE(ui);
     t_click_at(ui, sj_get_rect(ui, PAGES).x + 5, sj_get_rect(ui, PAGES).y + 5);
     EXPECT(ui, SJ_CHANGE, PAGES, 0);
     CHECK_EQ(ui->focus, t_node(ui, PAGES));
@@ -816,6 +851,7 @@ static void test_dialog(void)
     CHECK(stay.y > r.y + 16 && stay.y + stay.h <= r.y + r.h);  /* below the title */
     CHECK(T.px[5 * 560 + 5] != corner);          /* the scrim covers the window */
     CHECK_EQ(ui->focus, t_node(ui, STAY));       /* focus moves in */
+    EXPECT(ui, SJ_LAYOUT, 0, 0);
     t_click(ui, R_LARGE);                         /* outside: swallowed */
     EXPECT_NONE(ui);
     t_key(ui, SJ_KEY_TAB, 0);
@@ -828,12 +864,14 @@ static void test_dialog(void)
     CHECK_EQ(ui->focus, t_node(ui, FILES));       /* and back */
     sj_frame(ui);
     CHECK_EQ(T.px[5 * 560 + 5], corner);
+    EXPECT(ui, SJ_LAYOUT, 0, 0);
     t_key(ui, SJ_KEY_ESCAPE, 0);
     EXPECT(ui, SJ_CLICK, QUIT, 1);
 
     ui = t_open(&T, &L, 200, 100, 256);           /* no cancel button: Escape closes */
     sj_show(ui, 22, 1);
     sj_frame(ui);
+    EXPECT(ui, SJ_LAYOUT, 0, 0);
     t_key(ui, SJ_KEY_ESCAPE, 0);
     EXPECT(ui, SJ_CLOSE, 22, 0);
     CHECK_EQ(ui->close_pending, 0);               /* the window stays */
@@ -951,6 +989,8 @@ int main(void)
     test_relayout_is_local();
     test_bind_and_click();
     test_keyboard();
+    test_punctuation();
+    test_layout_event();
     test_double_click();
     test_loop();
     test_idle_frame_does_nothing();

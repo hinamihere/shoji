@@ -316,8 +316,11 @@ static int sj__k_key(id e, int *mods)
     for (k = 0; k < sizeof map / sizeof map[0]; k++) if (map[k].code == code) { key = map[k].key; break; }
     if (!key && (ch = sj__utf8(sj__o(e, "charactersIgnoringModifiers"))) && ch[0] && !ch[1]) {
         int c = ch[0] | 32;
+        static const char punct[] = "-_=+[{]}\\|;:'\"`~,<.>/?";   /* per key from SJ_KEY_MINUS: plain, shifted */
+        const char *p = ch[0] ? strchr(punct, ch[0]) : NULL;
         if (c >= 'a' && c <= 'z') key = SJ_KEY_A + (c - 'a');
         else if (ch[0] >= '0' && ch[0] <= '9') key = SJ_KEY_0 + (ch[0] - '0');
+        else if (p) key = SJ_KEY_MINUS + (int)(p - punct) / 2;
     }
     /* Cmd+arrows: line start and end, the macOS way */
     if ((*mods & SJ_MOD_CMD) && (key == SJ_KEY_LEFT || key == SJ_KEY_RIGHT || key == SJ_KEY_UP ||

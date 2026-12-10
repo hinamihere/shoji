@@ -296,6 +296,7 @@ struct sj_ctx {
     unsigned char      *ext;
     unsigned char      *dyn;          /* records run up to lo */
     uint8_t             layout_pending;
+    uint8_t             moved;        /* a rect changed since the last SJ_LAYOUT */
 
     sj_event    *ev;
     uint32_t     ev_head, ev_tail;

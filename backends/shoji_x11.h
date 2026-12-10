@@ -678,6 +678,17 @@ static int sj__x_key(KeySym ks, int *mods)
     case XK_Prior: case XK_KP_Prior:     return SJ_KEY_PAGE_UP;
     case XK_Next: case XK_KP_Next:       return SJ_KEY_PAGE_DOWN;
     case XK_space:                       return SJ_KEY_SPACE;
+    case XK_minus: case XK_underscore:   return SJ_KEY_MINUS;
+    case XK_equal: case XK_plus:         return SJ_KEY_EQUAL;
+    case XK_bracketleft: case XK_braceleft:   return SJ_KEY_LEFT_BRACKET;
+    case XK_bracketright: case XK_braceright: return SJ_KEY_RIGHT_BRACKET;
+    case XK_backslash: case XK_bar:      return SJ_KEY_BACKSLASH;
+    case XK_semicolon: case XK_colon:    return SJ_KEY_SEMICOLON;
+    case XK_apostrophe: case XK_quotedbl: return SJ_KEY_APOSTROPHE;
+    case XK_grave: case XK_asciitilde:   return SJ_KEY_GRAVE;
+    case XK_comma: case XK_less:         return SJ_KEY_COMMA;
+    case XK_period: case XK_greater:     return SJ_KEY_PERIOD;
+    case XK_slash: case XK_question:     return SJ_KEY_SLASH;
     }
     return SJ_KEY_NONE;
 }

@@ -277,7 +277,7 @@ static void sj__emit(sj_ctx *c, int type, int id, int value, int mods)
 {
     uint32_t used = c->ev_tail - c->ev_head;
     sj_event *e;
-    if (used && (type == SJ_CHANGE || type == SJ_WAKE)) {
+    if (used && (type == SJ_CHANGE || type == SJ_WAKE || type == SJ_LAYOUT)) {
         e = &c->ev[(c->ev_tail - 1) & (SJ_EVENT_QUEUE - 1)];
         if (e->type == type && e->id == id) { e->value = value; e->mods = mods; return; }
     }
@@ -729,6 +729,7 @@ void sj_show(sj_ctx *c, int id, int on)
     i = sj__find(c, id);
     if (i == SJ__NONE || i == 0) { SJ_LOG("sj_show: no widget %d", id); return; }
     if (!on == !!(c->nodes[i].state & SJ__S_HIDDEN)) return;
+    c->moved = 1;                             /* its sj_get_rect changes */
     if (on) {
         c->nodes[i].state &= (uint16_t)~SJ__S_HIDDEN;
         sj__mark(c, i, SJ__D_ARRANGE | SJ__D_PAINT);
@@ -1245,6 +1246,7 @@ int32_t sj_frame(sj_ctx *c)
         c->move_pending = 1;                 /* things moved under a still pointer */
         sj__flush_move(c);
     }
+    if (c->moved) { c->moved = 0; sj__emit(c, SJ_LAYOUT, 0, 0, 0); }
     t = sj__edit_frame(c);
     if (c->nodes[0].dirty) sj__collect_pass(c);
     if (c->n_damage) {

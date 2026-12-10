@@ -430,7 +430,8 @@ static int sj__edit_key(sj_ctx *c, unsigned i, int key, int mods)
         sj__edit_replace(c, a, z, "", 0, SJ__R_EDIT);
         break;
     default:
-        return (key == SJ_KEY_SPACE || (key >= SJ_KEY_A && key <= SJ_KEY_9)) &&
+        return (key == SJ_KEY_SPACE || (key >= SJ_KEY_A && key <= SJ_KEY_9) ||
+                (key >= SJ_KEY_MINUS && key <= SJ_KEY_SLASH)) &&
                !(mods & (SJ_MOD_CTRL | SJ_MOD_ALT | SJ_MOD_CMD));
     }
     sj__edit_wake(c);

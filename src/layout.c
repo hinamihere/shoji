@@ -126,6 +126,7 @@ static void sj__place(sj_ctx *c, unsigned i, int x, int y, int w, int h)
     sj__node *N = &c->nodes[i];
     int leaf = !sj__is_container(c->desc[i].kind);
     if (N->x == x && N->y == y && N->w == w && N->h == h) return;
+    c->moved = 1;
     if (leaf) sj__damage_node(c, i);
     N->x = sj__c16(x); N->y = sj__c16(y);
     N->w = sj__c16(SJ__MAX(w, 0)); N->h = sj__c16(SJ__MAX(h, 0));

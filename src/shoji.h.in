@@ -26,14 +26,15 @@ typedef struct sj_ctx sj_ctx;
 typedef struct sj_image sj_image;
 
 typedef struct sj_event {
-    int type;   /* SJ_CLICK, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE    */
+    int type;   /* SJ_CLICK, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE,   *
+                 * SJ_LAYOUT: some sj_get_rect changed (moved, resized, shown) */
     int id;     /* which widget (the enum from your .sj.h); 0 = the window,    *
                  * or a dialog's ID: SJ_CLOSE on Escape when it has no cancel   */
     int value;  /* new value, click count, or key code (SJ_KEY_*)              */
     int mods;   /* SJ_MOD_SHIFT | SJ_MOD_CTRL | SJ_MOD_ALT | SJ_MOD_CMD        */
 } sj_event;
 
-enum { SJ_CLICK = 1, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE };
+enum { SJ_CLICK = 1, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE, SJ_LAYOUT };
 enum { SJ_MOD_SHIFT = 1, SJ_MOD_CTRL = 2, SJ_MOD_ALT = 4, SJ_MOD_CMD = 8 };
 
 enum {
@@ -48,7 +49,10 @@ enum {
     SJ_KEY_0, SJ_KEY_1, SJ_KEY_2, SJ_KEY_3, SJ_KEY_4, SJ_KEY_5, SJ_KEY_6,
     SJ_KEY_7, SJ_KEY_8, SJ_KEY_9,
     SJ_KEY_F1, SJ_KEY_F2, SJ_KEY_F3, SJ_KEY_F4, SJ_KEY_F5, SJ_KEY_F6,
-    SJ_KEY_F7, SJ_KEY_F8, SJ_KEY_F9, SJ_KEY_F10, SJ_KEY_F11, SJ_KEY_F12
+    SJ_KEY_F7, SJ_KEY_F8, SJ_KEY_F9, SJ_KEY_F10, SJ_KEY_F11, SJ_KEY_F12,
+    /* the keys of US punctuation: SJ_KEY_SLASH is also Shift+/ (?) */
+    SJ_KEY_MINUS, SJ_KEY_EQUAL, SJ_KEY_LEFT_BRACKET, SJ_KEY_RIGHT_BRACKET, SJ_KEY_BACKSLASH,
+    SJ_KEY_SEMICOLON, SJ_KEY_APOSTROPHE, SJ_KEY_GRAVE, SJ_KEY_COMMA, SJ_KEY_PERIOD, SJ_KEY_SLASH
 };
 
 /* every program */

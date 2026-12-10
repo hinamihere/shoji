@@ -42,6 +42,11 @@ static inline sj_ctx *t_open(t_ui *t, const sj_layout_static *layout, int w, int
     t->w = w; t->h = h;
     sj_push_resize(t->ui, (int16_t)w, (int16_t)h, (uint16_t)scale, &s);
     sj_frame(t->ui);
+    if (layout) {                            /* the first frame places everything */
+        sj_event ev;
+        t_checks++;
+        if (!sj_poll(t->ui, &ev) || ev.type != SJ_LAYOUT) { t_fails++; fprintf(stderr, "t_open: no SJ_LAYOUT\n"); }
+    }
     return t->ui;
 }
 

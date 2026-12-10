@@ -26,14 +26,15 @@ typedef struct sj_ctx sj_ctx;
 typedef struct sj_image sj_image;
 
 typedef struct sj_event {
-    int type;   /* SJ_CLICK, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE    */
+    int type;   /* SJ_CLICK, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE,   *
+                 * SJ_LAYOUT: some sj_get_rect changed (moved, resized, shown) */
     int id;     /* which widget (the enum from your .sj.h); 0 = the window,    *
                  * or a dialog's ID: SJ_CLOSE on Escape when it has no cancel   */
     int value;  /* new value, click count, or key code (SJ_KEY_*)              */
     int mods;   /* SJ_MOD_SHIFT | SJ_MOD_CTRL | SJ_MOD_ALT | SJ_MOD_CMD        */
 } sj_event;
 
-enum { SJ_CLICK = 1, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE };
+enum { SJ_CLICK = 1, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE, SJ_LAYOUT };
 enum { SJ_MOD_SHIFT = 1, SJ_MOD_CTRL = 2, SJ_MOD_ALT = 4, SJ_MOD_CMD = 8 };
 
 enum {
@@ -48,7 +49,10 @@ enum {
     SJ_KEY_0, SJ_KEY_1, SJ_KEY_2, SJ_KEY_3, SJ_KEY_4, SJ_KEY_5, SJ_KEY_6,
     SJ_KEY_7, SJ_KEY_8, SJ_KEY_9,
     SJ_KEY_F1, SJ_KEY_F2, SJ_KEY_F3, SJ_KEY_F4, SJ_KEY_F5, SJ_KEY_F6,
-    SJ_KEY_F7, SJ_KEY_F8, SJ_KEY_F9, SJ_KEY_F10, SJ_KEY_F11, SJ_KEY_F12
+    SJ_KEY_F7, SJ_KEY_F8, SJ_KEY_F9, SJ_KEY_F10, SJ_KEY_F11, SJ_KEY_F12,
+    /* the keys of US punctuation: SJ_KEY_SLASH is also Shift+/ (?) */
+    SJ_KEY_MINUS, SJ_KEY_EQUAL, SJ_KEY_LEFT_BRACKET, SJ_KEY_RIGHT_BRACKET, SJ_KEY_BACKSLASH,
+    SJ_KEY_SEMICOLON, SJ_KEY_APOSTROPHE, SJ_KEY_GRAVE, SJ_KEY_COMMA, SJ_KEY_PERIOD, SJ_KEY_SLASH
 };
 
 /* every program */
@@ -592,6 +596,7 @@ struct sj_ctx {
     unsigned char      *ext;
     unsigned char      *dyn;          /* records run up to lo */
     uint8_t             layout_pending;
+    uint8_t             moved;        /* a rect changed since the last SJ_LAYOUT */
 
     sj_event    *ev;
     uint32_t     ev_head, ev_tail;
@@ -1445,7 +1450,7 @@ static void sj__emit(sj_ctx *c, int type, int id, int value, int mods)
 {
     uint32_t used = c->ev_tail - c->ev_head;
     sj_event *e;
-    if (used && (type == SJ_CHANGE || type == SJ_WAKE)) {
+    if (used && (type == SJ_CHANGE || type == SJ_WAKE || type == SJ_LAYOUT)) {
         e = &c->ev[(c->ev_tail - 1) & (SJ_EVENT_QUEUE - 1)];
         if (e->type == type && e->id == id) { e->value = value; e->mods = mods; return; }
     }
@@ -1897,6 +1902,7 @@ void sj_show(sj_ctx *c, int id, int on)
     i = sj__find(c, id);
     if (i == SJ__NONE || i == 0) { SJ_LOG("sj_show: no widget %d", id); return; }
     if (!on == !!(c->nodes[i].state & SJ__S_HIDDEN)) return;
+    c->moved = 1;                             /* its sj_get_rect changes */
     if (on) {
         c->nodes[i].state &= (uint16_t)~SJ__S_HIDDEN;
         sj__mark(c, i, SJ__D_ARRANGE | SJ__D_PAINT);
@@ -2413,6 +2419,7 @@ int32_t sj_frame(sj_ctx *c)
         c->move_pending = 1;                 /* things moved under a still pointer */
         sj__flush_move(c);
     }
+    if (c->moved) { c->moved = 0; sj__emit(c, SJ_LAYOUT, 0, 0, 0); }
     t = sj__edit_frame(c);
     if (c->nodes[0].dirty) sj__collect_pass(c);
     if (c->n_damage) {
@@ -2594,6 +2601,7 @@ static void sj__place(sj_ctx *c, unsigned i, int x, int y, int w, int h)
     sj__node *N = &c->nodes[i];
     int leaf = !sj__is_container(c->desc[i].kind);
     if (N->x == x && N->y == y && N->w == w && N->h == h) return;
+    c->moved = 1;
     if (leaf) sj__damage_node(c, i);
     N->x = sj__c16(x); N->y = sj__c16(y);
     N->w = sj__c16(SJ__MAX(w, 0)); N->h = sj__c16(SJ__MAX(h, 0));
@@ -5347,7 +5355,8 @@ static int sj__edit_key(sj_ctx *c, unsigned i, int key, int mods)
         sj__edit_replace(c, a, z, "", 0, SJ__R_EDIT);
         break;
     default:
-        return (key == SJ_KEY_SPACE || (key >= SJ_KEY_A && key <= SJ_KEY_9)) &&
+        return (key == SJ_KEY_SPACE || (key >= SJ_KEY_A && key <= SJ_KEY_9) ||
+                (key >= SJ_KEY_MINUS && key <= SJ_KEY_SLASH)) &&
                !(mods & (SJ_MOD_CTRL | SJ_MOD_ALT | SJ_MOD_CMD));
     }
     sj__edit_wake(c);
