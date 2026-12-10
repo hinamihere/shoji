@@ -38,7 +38,7 @@ $(O)/lib-min.o: shoji.h
 	@mkdir -p $(O)
 	printf '#define SHOJI_IMPLEMENTATION\n#define SJ_NO_BACKEND\n#include "shoji.h"\n' | \
 		$(CC) $(WARN) $(CFLAGS) $(CFLAGS_EXTRA) -DSJ_NO_TEXTFIELD -DSJ_NO_SLIDER -DSJ_NO_RADIO \
-		-DSJ_NO_SCROLL -DSJ_NO_LIST -DSJ_NO_TABS -DSJ_NO_IMAGE -I. -x c -c -o $@ -
+		-DSJ_NO_SCROLL -DSJ_NO_LIST -DSJ_NO_TABS -DSJ_NO_IMAGE -DSJ_NO_DIALOG -I. -x c -c -o $@ -
 
 check: $(O)/lib.o $(O)/lib-min.o $(TESTS) $(O)/sj2c
 	$(O)/unit

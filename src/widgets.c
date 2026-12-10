@@ -8,6 +8,7 @@
 /* "washi": calm paper, indigo accent */
 static const sj__theme sj__washi = {
     0xFFF7F6F3u, SJ__INK, 0xFF6B6F76u, 0xFF9A9DA3u, SJ__WHITE, 0x993B6EA8u, 0xFFA9AAADu, 0xFFEFEEEAu,
+    0x4D000000u,
     2, 1, 16, 6, 16, 4,
     72, 20, 40, 20,
     160,
@@ -55,6 +56,7 @@ static unsigned sj__traits(unsigned kind)
         SJ__T_CONTAINER | SJ__T_FOCUS | SJ__T_HOVER | SJ__T_CAPTURE | SJ__T_INT, /* tabs */
         SJ__T_CONTAINER,                                                  /* tab */
         0,                                                                /* image */
+        SJ__T_CONTAINER,                                                  /* dialog */
     };
     return kind < SJ_K_COUNT ? t[kind] : 0;
 }

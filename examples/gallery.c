@@ -42,7 +42,9 @@ int main(void)
         while (sj_poll(ui, &ev)) {
             if (ev.type == SJ_CHANGE) printf("change %08x %d\n", (unsigned)ev.id, ev.value);
             if (ev.type == SJ_SUBMIT && ev.id == FILES) printf("open %s\n", files[file]);
-            if (ev.type == SJ_CLICK && ev.id == QUIT) sj_quit(ui);
+            if (ev.type == SJ_CLICK && ev.id == QUIT) sj_show(ui, CONFIRM, 1);
+            if (ev.type == SJ_CLICK && ev.id == STAY) sj_show(ui, CONFIRM, 0);
+            if (ev.type == SJ_CLICK && ev.id == LEAVE) sj_quit(ui);
         }
         fflush(stdout);
     }

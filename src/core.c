@@ -294,7 +294,7 @@ int sj_poll(sj_ctx *c, sj_event *ev)
 {
     if (!c || c->ev_head == c->ev_tail) return 0;
     *ev = c->ev[c->ev_head++ & (SJ_EVENT_QUEUE - 1)];
-    if (ev->type == SJ_CLOSE && c->close_pending) c->close_pending = 2;
+    if (ev->type == SJ_CLOSE && !ev->id && c->close_pending) c->close_pending = 2;
     return 1;
 }
 
@@ -419,6 +419,7 @@ static size_t sj__ext_size(unsigned kind)
     case SJ_K_LIST: case SJ_K_DROPDOWN: n = sizeof(sj__ext_list); break;
     case SJ_K_TABS:     n = sizeof(sj__ext_tabs); break;
     case SJ_K_IMAGE:    n = sizeof(sj__ext_image); break;
+    case SJ_K_DIALOG:   n = sizeof(sj__ext_dialog); break;
     default: break;
     }
     return (n + 7) & ~(size_t)7;              /* ext slots are 8 bytes: some hold pointers */
@@ -445,6 +446,9 @@ static int sj__kind_off(unsigned kind)
 #endif
 #ifdef SJ_NO_TABS
     case SJ_K_TABS: case SJ_K_TAB: return 1;
+#endif
+#ifdef SJ_NO_DIALOG
+    case SJ_K_DIALOG: return 1;
 #endif
 #ifdef SJ_NO_IMAGE
     case SJ_K_IMAGE: return 1;
@@ -489,7 +493,7 @@ static int sj__check_layout(sj_ctx *c, const sj_layout_static *L)
                 return 0;
             }
         } else if (p >= i || d->kind == SJ_K_WINDOW || !(sj__traits(L->nodes[p].kind) & SJ__T_CONTAINER) ||
-                   d->end <= i || d->end > L->nodes[p].end) {
+                   d->end <= i || d->end > L->nodes[p].end || (d->kind == SJ_K_DIALOG && p != 0)) {
             sj__error(c, "node %d: bad parent or end", NULL, (long)i);
             return 0;
         }
@@ -734,6 +738,9 @@ void sj_show(sj_ctx *c, int id, int on)
         sj__drop_state_in(c, i);
     }
     sj__mark_layout(c, c->desc[i].parent);
+#ifndef SJ_NO_DIALOG
+    if (c->desc[i].kind == SJ_K_DIALOG) sj__dialog_shown(c, i, on);
+#endif
 }
 
 void sj_enable(sj_ctx *c, int id, int on)
@@ -803,12 +810,26 @@ static uint32_t sj__now(sj_ctx *c)
     return c->target.time_ms ? c->target.time_ms(c->target.user) : 0;
 }
 
-/* The deepest, last-drawn visible node under (x, y). */
+/* The top open dialog, else the window: input and Tab stay inside it. */
+static unsigned sj__scope(const sj_ctx *c)
+{
+    unsigned top = 0;
+#ifndef SJ_NO_DIALOG
+    unsigned j;
+    for (j = 1; j < c->n; j = c->desc[j].end)
+        if (c->desc[j].kind == SJ_K_DIALOG && !(c->nodes[j].state & SJ__S_HIDDEN)) top = j;
+#else
+    (void)c;
+#endif
+    return top;
+}
+
+/* The deepest, last-drawn visible node under (x, y); none outside an open dialog. */
 static uint16_t sj__hit(const sj_ctx *c, int x, int y)
 {
-    unsigned i = 0;
+    unsigned root = sj__scope(c), i = root;
     uint16_t best = SJ__NONE;
-    while (i < c->n) {
+    while (i < c->desc[root].end) {
         if ((c->nodes[i].state & SJ__S_HIDDEN) || !sj__in_rect(sj__node_rect(c, i), x, y)) {
             i = c->desc[i].end;
             continue;
@@ -890,9 +911,9 @@ static void sj__flush_move(sj_ctx *c)
 /* Next (dir > 0) or previous Tab stop in document order, wrapping. */
 static uint16_t sj__tab_next(const sj_ctx *c, int dir)
 {
-    unsigned i = 0;
+    unsigned root = sj__scope(c), i = root;
     uint16_t first = SJ__NONE, last = SJ__NONE, before = SJ__NONE, after = SJ__NONE;
-    while (i < c->n) {
+    while (i < c->desc[root].end) {
         if (c->nodes[i].state & SJ__S_HIDDEN) { i = c->desc[i].end; continue; }
         if ((sj__traits(c->desc[i].kind) & SJ__T_FOCUS) && !sj__disabled(c, i) &&
             !(c->desc[i].flags & SJ_F_NOTAB)) {
@@ -910,8 +931,8 @@ static uint16_t sj__tab_next(const sj_ctx *c, int dir)
 /* The enabled, visible button with the default or cancel flag. */
 static uint16_t sj__flagged_button(const sj_ctx *c, unsigned flag)
 {
-    unsigned i = 0;
-    while (i < c->n) {
+    unsigned root = sj__scope(c), i = root;
+    while (i < c->desc[root].end) {
         if (c->nodes[i].state & SJ__S_HIDDEN) { i = c->desc[i].end; continue; }
         if (c->desc[i].kind == SJ_K_BUTTON && (c->desc[i].flags & flag) && !sj__disabled(c, i))
             return (uint16_t)i;
@@ -1060,6 +1081,10 @@ void sj_push_key(sj_ctx *c, int key, int mods, int state)
         if ((key == SJ_KEY_ENTER || key == SJ_KEY_ESCAPE) && state == 1 && !app_mods &&
             (b = sj__flagged_button(c, key == SJ_KEY_ENTER ? SJ_F_DEFAULT : SJ_F_CANCEL)) != SJ__NONE) {
             if (c->desc[b].id) sj__emit(c, SJ_CLICK, c->desc[b].id, 1, 0);
+            return;
+        }
+        if (key == SJ_KEY_ESCAPE && state == 1 && !app_mods && (b = (uint16_t)sj__scope(c)) != 0) {
+            sj__emit(c, SJ_CLOSE, c->desc[b].id, 0, 0);  /* a dialog without a cancel button */
             return;
         }
     }

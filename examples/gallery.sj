@@ -56,3 +56,12 @@ window "Gallery" {
         button QUIT "Close" style warn cancel
     }
 }
+
+dialog CONFIRM "Close the gallery?" {
+    label "Nothing here is saved."
+    row {
+        gap 8 align end
+        button STAY "Stay" cancel
+        button LEAVE "Close" style warn default
+    }
+}

@@ -792,6 +792,55 @@ static void test_compiled_out(void)
     CHECK(sj_error(ui) != NULL);
 }
 
+static void test_dialog(void)
+{
+    static const sj_node_desc nodes[] = {
+        { SJ_K_WINDOW, 0, 0, 0, 0,           4, 0xFFFF, 0xFFFF, 0,  200, 100, {0, 0, 0, 0}, 0, 0, 0 },
+        { SJ_K_BUTTON, 0, 0, 0, 0,           2, 0,      0xFFFF, 11, -1, -1, {0, 0, 0, 0}, 0, 0, 0 },
+        { SJ_K_DIALOG, 0, 0, 0, SJ_F_HIDDEN, 4, 0,      0xFFFF, 22, -1, -1, {8, 8, 8, 8}, 0, 0, 0 },
+        { SJ_K_BUTTON, 0, 0, 0, 0,           4, 2,      0xFFFF, 33, -1, -1, {0, 0, 0, 0}, 0, 0, 0 },
+    };
+    static const sj_layout_static L = { SJ_FORMAT_VERSION, 4, 0, nodes, NULL, "", 1, NULL, 0 };
+    sj_ctx *ui = t_open(&T, &gallery_layout, 560, 420, 256);
+    uint32_t corner = T.px[5 * 560 + 5];
+    sj_rect r, stay;
+    CHECK_EQ(sj_get_rect(ui, CONFIRM).w, 0);
+    sj_focus(ui, FILES);
+    sj_show(ui, CONFIRM, 1);
+    sj_frame(ui);
+    r = sj_get_rect(ui, CONFIRM);
+    stay = sj_get_rect(ui, STAY);
+    CHECK(r.w > 0 && r.h > 0);
+    CHECK_EQ(r.x, (560 - r.w) / 2);              /* centered at its measured size */
+    CHECK_EQ(r.y, (420 - r.h) / 2);
+    CHECK(stay.y > r.y + 16 && stay.y + stay.h <= r.y + r.h);  /* below the title */
+    CHECK(T.px[5 * 560 + 5] != corner);          /* the scrim covers the window */
+    CHECK_EQ(ui->focus, t_node(ui, STAY));       /* focus moves in */
+    t_click(ui, R_LARGE);                         /* outside: swallowed */
+    EXPECT_NONE(ui);
+    t_key(ui, SJ_KEY_TAB, 0);
+    CHECK_EQ(ui->focus, t_node(ui, LEAVE));
+    t_key(ui, SJ_KEY_TAB, 0);                     /* Tab wraps inside the dialog */
+    CHECK_EQ(ui->focus, t_node(ui, STAY));
+    t_key(ui, SJ_KEY_ESCAPE, 0);                  /* the dialog's cancel, not the window's */
+    EXPECT(ui, SJ_CLICK, STAY, 1);
+    sj_show(ui, CONFIRM, 0);
+    CHECK_EQ(ui->focus, t_node(ui, FILES));       /* and back */
+    sj_frame(ui);
+    CHECK_EQ(T.px[5 * 560 + 5], corner);
+    t_key(ui, SJ_KEY_ESCAPE, 0);
+    EXPECT(ui, SJ_CLICK, QUIT, 1);
+
+    ui = t_open(&T, &L, 200, 100, 256);           /* no cancel button: Escape closes */
+    sj_show(ui, 22, 1);
+    sj_frame(ui);
+    t_key(ui, SJ_KEY_ESCAPE, 0);
+    EXPECT(ui, SJ_CLOSE, 22, 0);
+    CHECK_EQ(ui->close_pending, 0);               /* the window stays */
+    t_click(ui, 11);
+    EXPECT_NONE(ui);
+}
+
 static void test_preedit(void)
 {
     char buf[32] = "ab";
@@ -848,6 +897,7 @@ int main(void)
     test_image_and_styles();
     test_compiled_out();
     test_preedit();
+    test_dialog();
     printf("unit: %d checks, %d failed\n", t_checks, t_fails);
     return t_fails != 0;
 }

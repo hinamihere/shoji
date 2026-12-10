@@ -27,7 +27,8 @@ typedef struct sj_image sj_image;
 
 typedef struct sj_event {
     int type;   /* SJ_CLICK, SJ_CHANGE, SJ_SUBMIT, SJ_KEY, SJ_CLOSE, SJ_WAKE    */
-    int id;     /* which widget (the enum from your .sj.h); 0 = the window     */
+    int id;     /* which widget (the enum from your .sj.h); 0 = the window,    *
+                 * or a dialog's ID: SJ_CLOSE on Escape when it has no cancel   */
     int value;  /* new value, click count, or key code (SJ_KEY_*)              */
     int mods;   /* SJ_MOD_SHIFT | SJ_MOD_CTRL | SJ_MOD_ALT | SJ_MOD_CMD        */
 } sj_event;
@@ -69,7 +70,7 @@ SJ_API void sj_touch    (sj_ctx *ui, int id);     /* "I changed the bound variab
 /* acting on a widget */
 SJ_API void sj_set_text(sj_ctx *ui, int id, const char *text); /* id 0: window title */
 SJ_API void sj_set_image(sj_ctx *ui, int id, const sj_image *img); /* kept, not copied */
-SJ_API void sj_show    (sj_ctx *ui, int id, int on);
+SJ_API void sj_show    (sj_ctx *ui, int id, int on); /* also opens and closes dialogs */
 SJ_API void sj_enable  (sj_ctx *ui, int id, int on);
 SJ_API void sj_focus   (sj_ctx *ui, int id);      /* 0 clears the focus           */
 
@@ -134,7 +135,7 @@ enum {
     SJ_K_WINDOW, SJ_K_COLUMN, SJ_K_ROW, SJ_K_SPACER, SJ_K_LABEL, SJ_K_BUTTON,
     SJ_K_CHECKBOX, SJ_K_SLIDER, SJ_K_TEXTFIELD, SJ_K_RADIOGROUP, SJ_K_RADIO,
     SJ_K_SEPARATOR, SJ_K_SCROLL, SJ_K_LIST, SJ_K_DROPDOWN, SJ_K_TABS, SJ_K_TAB,
-    SJ_K_IMAGE, SJ_K_COUNT
+    SJ_K_IMAGE, SJ_K_DIALOG, SJ_K_COUNT
 };
 /* Args after the min/max ones, if any:
    slider min max step [value]; radio [value]; list rows item...; dropdown item...
@@ -299,6 +300,7 @@ SJ_API void sj_set_target(sj_ctx *ui, const sj_target *target);
 #include "widgets.c"
 #include "choice.c"
 #include "scroll.c"
+#include "dialog.c"
 #include "dispatch.c"
 #include "edit.c"
 #include "parse.c"

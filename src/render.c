@@ -381,6 +381,9 @@ static void sj__render(sj_ctx *c)
             }
 #endif
             if (c->nodes[i].state & SJ__S_HIDDEN) { i = c->desc[i].end; continue; }
+#ifndef SJ_NO_DIALOG
+            if (c->desc[i].kind == SJ_K_DIALOG) sj__dl_rect(c, R, c->theme->scrim);  /* dims all below */
+#endif
             b = sj__intersect(sj__inflate(sj__node_rect(c, i), out), c->dl_cull);
             if (b.w > 0 && b.h > 0) sj__w_draw(c, i);
 #ifndef SJ_NO_SCROLL

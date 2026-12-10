@@ -143,6 +143,9 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
     int len, fp;
     const char *t;
     if (c->desc[i].kind == SJ_K_WINDOW) { sj__dl_rect(c, r, th->window_bg); return; }
+#ifndef SJ_NO_DIALOG
+    if (c->desc[i].kind == SJ_K_DIALOG) { sj__dialog_draw(c, i); return; }
+#endif
     if ((sj__traits(c->desc[i].kind) & SJ__T_CONTAINER && c->desc[i].kind != SJ_K_TABS) ||
         c->desc[i].kind == SJ_K_SPACER) {
         if (c->desc[i].style) {                   /* a styled box: its background */
@@ -520,10 +523,10 @@ static int sj__w_key(sj_ctx *c, unsigned i, int key, int mods, int repeat)
 #endif
 #ifndef SJ_NO_TEXTFIELD
     case SJ_K_TEXTFIELD: {
-        unsigned j = 0;
+        unsigned root = sj__scope(c), j = root;
         int n;
         if (key != SJ_KEY_ENTER) return sj__edit_key(c, i, key, mods);
-        while (j < c->n) {                       /* a default button takes the Enter */
+        while (j < c->desc[root].end) {          /* a default button takes the Enter */
             if (c->nodes[j].state & SJ__S_HIDDEN) { j = c->desc[j].end; continue; }
             if (c->desc[j].kind == SJ_K_BUTTON && (c->desc[j].flags & SJ_F_DEFAULT) && !sj__disabled(c, j))
                 return 0;

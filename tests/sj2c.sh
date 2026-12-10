@@ -38,6 +38,11 @@ expect_error 'window { radios R { radio "a" checked radio "b" checked } }' '1:59
 expect_error 'window { scroll { label "a" label "b" } }' '1:29: error: a scroll holds one widget'
 expect_error 'window { scroll { } }'                  '1:21: error: a scroll needs a widget inside'
 expect_error 'window { tabs T { label "a" } }'        '1:19: error: tabs { } holds only tab'
+expect_error 'dialog D { }'                           "1:1: error: dialogs come after the window"
+expect_error 'window { } dialog { }'                  "1:19: error: expected an ID, got '{'"
+expect_error 'window { } modal M { }'                 "1:12: error: a modal is written 'dialog"
+expect_error 'window { column { dialog D { } } }'     '1:19: error: expected a widget'
+expect_error 'window { } dialog D { } label "a"'      "1:25: error: expected 'dialog', got"
 expect_error 'window { list L { label "a" } }'        '1:19: error: expected item or'
 expect_error 'window { item "a" }'                    "1:10: error: 'item' belongs in a list or dropdown"
 expect_error 'style s { bg #12 } window {}'           '1:14: error: a color is #rgb, #rrggbb or #rrggbbaa'

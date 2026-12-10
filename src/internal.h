@@ -57,7 +57,7 @@
 #define SJ__BLINK_FOR_MS 10000        /* then the caret stays solid and the timer stops */
 /* Widgets an app does not use can be left out: SJ_NO_TEXTFIELD, SJ_NO_SLIDER,
    SJ_NO_RADIO, SJ_NO_SCROLL, SJ_NO_LIST (list and dropdown), SJ_NO_TABS,
-   SJ_NO_IMAGE. A layout that uses one then fails to load. */
+   SJ_NO_IMAGE, SJ_NO_DIALOG. A layout that uses one then fails to load. */
 
 /* Logical px */
 #define SJ__ROW_PAD     4             /* list row: above and below the text */
@@ -69,6 +69,8 @@
 #define SJ__TAB_PAD     12
 #define SJ__WHEEL_LINES 3             /* per notch */
 #define SJ__SCROLL_NEST 4             /* scroll areas nested deeper show no content */
+#define SJ__DLG_MARGIN 16             /* least space around a dialog, logical px */
+#define SJ__DLG_RADIUS 8
 
 #ifndef SJ_TEXT_DEFAULT_CAP
 #define SJ_TEXT_DEFAULT_CAP 64
@@ -168,6 +170,7 @@ typedef struct sj__ext_tabs {
 } sj__ext_tabs;
 
 typedef struct sj__ext_image { const sj_image *img; } sj__ext_image;
+typedef struct sj__ext_dialog { uint16_t prev; } sj__ext_dialog;   /* focus before it opened */
 
 #define SJ__EXT(c, i, T) ((T *)(void *)((c)->ext + (size_t)(c)->nodes[i].ext * 8))
 
@@ -203,7 +206,7 @@ typedef struct sj__variant {
 #define SJ__SF_RADIUS    0x200u
 
 typedef struct sj__theme {
-    uint32_t window_bg, ink, muted, placeholder, surface, focus, disabled_fg, disabled_bg;
+    uint32_t window_bg, ink, muted, placeholder, surface, focus, disabled_fg, disabled_bg, scrim;
     uint8_t  focus_w, focus_gap, check_size, check_gap, thumb, track_h;
     uint8_t  button_min_w, hover_k, press_k, field_chars;
     uint16_t slider_w;
@@ -419,6 +422,12 @@ static sj_rect  sj__scroll_view(const sj_ctx *c, unsigned i);
 static int      sj__scroll_bar_at(const sj_ctx *c, unsigned i, int x, int y);
 static void     sj__scroll_bars(sj_ctx *c, unsigned i);
 static void     sj__scroll_to(sj_ctx *c, unsigned n);
+#endif
+#ifndef SJ_NO_DIALOG
+static void     sj__dialog_measure(sj_ctx *c, unsigned i, int *w, int *h);
+static int      sj__dialog_title_h(sj_ctx *c, unsigned i);
+static void     sj__dialog_place(sj_ctx *c);
+static void     sj__dialog_shown(sj_ctx *c, unsigned i, int on);
 #endif
 #ifndef SJ_NO_TABS
 static void     sj__tabs_measure(sj_ctx *c, unsigned i, int *w, int *h);

@@ -251,7 +251,7 @@ static const char *const keywords[] = {
     "stretch", "checked", "group", "value", "step", "password", "placeholder", "maxlen",
     "chars", "rows", "default", "cancel", "noresize", "disabled", "notab", "x", "y", "both",
     "radios", "horizontal", "bg", "fg", "accent", "border", "radius", "fontsize", "inset", "hover",
-    "pressed", "font", "focus", NULL
+    "pressed", "font", "focus", "dialog", NULL
 };
 
 static int is_keyword(const char *s)
@@ -306,7 +306,7 @@ static uint16_t take_string(void)
 }
 
 static const char *const unsupported[] = {
-    "palette", "modal", "stack", "group", "password", "maxlen", "chars", NULL
+    "palette", "stack", "group", "password", "maxlen", "chars", NULL
 };
 
 static void not_yet(void)
@@ -314,6 +314,7 @@ static void not_yet(void)
     int k;
     for (k = 0; unsupported[k]; k++)
         if (is(unsupported[k])) FAIL("'%s' is not supported yet", tok.text);
+    if (is("modal")) FAIL("a modal is written 'dialog ID \"Title\" { ... }' after the window");
 }
 
 /* ---- nodes ---------------------------------------------------------------------- */
@@ -363,7 +364,8 @@ static int property(int i, props *p)
 {
     sj_node_desc *d = &nodes[i];
     int kind = d->kind, box = kind == SJ_K_WINDOW || kind == SJ_K_ROW || kind == SJ_K_COLUMN ||
-                                  kind == SJ_K_TAB || kind == SJ_K_RADIOGROUP;
+                                  kind == SJ_K_TAB || kind == SJ_K_RADIOGROUP ||
+                                  kind == SJ_K_DIALOG;
     if (tok.type != T_IDENT) return 0;
     if (kind == SJ_K_SCROLL && (is("x") || is("y") || is("both"))) {
         once(p, 1u << 20, "x, y or both");
@@ -813,12 +815,29 @@ static void parse(void)
             while (property(i, &p)) {}
             finish_props(i, &p);
             children(i, 0);
+        } else if (is("dialog")) {
+            props p;
+            int i;
+            if (!windows) FAIL("dialogs come after the window");
+            memset(&p, 0, sizeof p);
+            i = new_node(SJ_K_DIALOG, 0);       /* the window's last children, hidden */
+            next();
+            take_id(i);
+            if (tok.type == T_STR) nodes[i].text = take_string();
+            expect(T_LBRACE, "'{'");
+            while (property(i, &p)) {}
+            if (!(p.seen & (1u << 10))) memset(nodes[i].pad, 16, sizeof nodes[i].pad);
+            if (!(p.seen & (1u << 11))) nodes[i].gap = 12;
+            nodes[i].flags |= SJ_F_HIDDEN;
+            finish_props(i, &p);
+            children(i, 0);
+            nodes[0].end = (uint16_t)n_nodes;
         } else if (is("style")) {
             if (windows) FAIL("styles must come before the window");
             style_def();
         } else {
             not_yet();
-            FAIL("expected 'window', got %s", describe());
+            FAIL("expected %s, got %s", windows ? "'dialog'" : "'window'", describe());
         }
     }
     if (!windows) fail(line, col, "no window in the file");
@@ -863,7 +882,7 @@ static void emit(FILE *f, const char *prefix, const char *name)
     static const char *const kinds[] = { "SJ_K_WINDOW", "SJ_K_COLUMN", "SJ_K_ROW", "SJ_K_SPACER",
         "SJ_K_LABEL", "SJ_K_BUTTON", "SJ_K_CHECKBOX", "SJ_K_SLIDER", "SJ_K_TEXTFIELD", "SJ_K_RADIOGROUP",
         "SJ_K_RADIO", "SJ_K_SEPARATOR", "SJ_K_SCROLL", "SJ_K_LIST", "SJ_K_DROPDOWN", "SJ_K_TABS", "SJ_K_TAB",
-        "SJ_K_IMAGE" };
+        "SJ_K_IMAGE", "SJ_K_DIALOG" };
     static int order[MAX_NODES];
     char guard[128];
     int i, k, n_ids = 0;

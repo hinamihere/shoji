@@ -6,7 +6,7 @@
 set -e
 cc=${1:-cc}
 o=${2:-build}
-small="-DSJ_NO_TEXTFIELD -DSJ_NO_LIST -DSJ_NO_TABS -DSJ_NO_SCROLL -DSJ_NO_IMAGE"
+small="-DSJ_NO_TEXTFIELD -DSJ_NO_LIST -DSJ_NO_TABS -DSJ_NO_SCROLL -DSJ_NO_IMAGE -DSJ_NO_DIALOG"
 budget=40960
 mkdir -p "$o"
 measure() {

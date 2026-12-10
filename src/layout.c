@@ -19,6 +19,22 @@ static int sj__is_row(const sj_node_desc *d)
     return d->kind == SJ_K_ROW || (d->kind == SJ_K_RADIOGROUP && (d->flags & SJ_F_ROW));
 }
 
+/* A dialog's title line sits above its children. */
+static int sj__title_h(sj_ctx *c, unsigned i)
+{
+#ifndef SJ_NO_DIALOG
+    if (c->desc[i].kind == SJ_K_DIALOG) return sj__dialog_title_h(c, i);
+#endif
+    (void)c; (void)i;
+    return 0;
+}
+
+/* Laid out by its parent: visible, and not a dialog (those float). */
+static int sj__in_flow(const sj_ctx *c, unsigned i)
+{
+    return !(c->nodes[i].state & SJ__S_HIDDEN) && c->desc[i].kind != SJ_K_DIALOG;
+}
+
 /* min (k = 0) or max (k = 2) along an axis (0 = x, 1 = y), physical px */
 static int sj__minmax(const sj_ctx *c, unsigned i, int k, int axis, int none)
 {
@@ -47,7 +63,7 @@ static void sj__measure(sj_ctx *c, unsigned i)
         unsigned j;
         for (j = i + 1; j < d->end; j = c->desc[j].end) {
             const sj__node *C = &c->nodes[j];
-            if (C->state & SJ__S_HIDDEN) continue;
+            if (!sj__in_flow(c, j)) continue;
             main += row ? C->mw : C->mh;
             cross = SJ__MAX(cross, row ? C->mh : C->mw);
             k++;
@@ -55,6 +71,9 @@ static void sj__measure(sj_ctx *c, unsigned i)
         if (k > 1) main += sj__px(c, d->gap) * (k - 1);
         w = (row ? main : cross) + sj__px(c, d->pad[1]) + sj__px(c, d->pad[3]);
         h = (row ? cross : main) + sj__px(c, d->pad[0]) + sj__px(c, d->pad[2]);
+#ifndef SJ_NO_DIALOG
+        if (d->kind == SJ_K_DIALOG) sj__dialog_measure(c, i, &w, &h);
+#endif
     } else {
         sj__w_measure(c, i, &w, &h);
     }
@@ -120,9 +139,10 @@ static void sj__arrange(sj_ctx *c, unsigned i)
     const sj_node_desc *d = &c->desc[i];
     const sj__node *N = &c->nodes[i];
     int row = sj__is_row(d);
-    int x0 = N->x + sj__px(c, d->pad[3]), y0 = N->y + sj__px(c, d->pad[0]);
+    int top = sj__px(c, d->pad[0]) + sj__title_h(c, i);
+    int x0 = N->x + sj__px(c, d->pad[3]), y0 = N->y + top;
     int iw = SJ__MAX(N->w - sj__px(c, d->pad[1]) - sj__px(c, d->pad[3]), 0);
-    int ih = SJ__MAX(N->h - sj__px(c, d->pad[0]) - sj__px(c, d->pad[2]), 0);
+    int ih = SJ__MAX(N->h - top - sj__px(c, d->pad[2]), 0);
     int main = row ? iw : ih, cross = row ? ih : iw;
     int gap = sj__px(c, d->gap), k = 0, j, used, rest, lead = 0, extra = 0, pos;
     unsigned ch, ca = (unsigned)(d->align >> 3) & 7u, ma = d->align & 7u;
@@ -130,7 +150,7 @@ static void sj__arrange(sj_ctx *c, unsigned i)
     sj__item *it;
 
     for (ch = i + 1; ch < d->end; ch = c->desc[ch].end)
-        if (!(c->nodes[ch].state & SJ__S_HIDDEN)) k++;
+        if (sj__in_flow(c, ch)) k++;
     if (!k) return;
     it = (sj__item *)sj__alloc_scratch(c, (size_t)k * sizeof *it);
     if (!it) { sj__error(c, "out of memory arranging node %d", NULL, (long)i); return; }
@@ -138,7 +158,7 @@ static void sj__arrange(sj_ctx *c, unsigned i)
     j = 0;
     for (ch = i + 1; ch < d->end; ch = c->desc[ch].end) {
         const sj_node_desc *cd = &c->desc[ch];
-        if (c->nodes[ch].state & SJ__S_HIDDEN) continue;
+        if (!sj__in_flow(c, ch)) continue;
         it[j].base = row ? c->nodes[ch].mw : c->nodes[ch].mh;
         it[j].grow = cd->grow ? cd->grow : ((row ? cd->w : cd->h) == SJ_FILL);
         it[j].lo = sj__minmax(c, ch, 0, !row, 0);
@@ -161,7 +181,7 @@ static void sj__arrange(sj_ctx *c, unsigned i)
         const sj_node_desc *cd = &c->desc[ch];
         unsigned a = (unsigned)(cd->flags >> 8) & 7u;
         int fixed = (row ? cd->h : cd->w) >= 0, cs, co = 0;
-        if (c->nodes[ch].state & SJ__S_HIDDEN) continue;
+        if (!sj__in_flow(c, ch)) continue;
         if (!a) a = ca ? ca : SJ_A_STRETCH;
         if ((row ? cd->h : cd->w) == SJ_FILL) a = SJ_A_STRETCH;
         if (a == SJ_A_STRETCH && !fixed) {
@@ -210,6 +230,9 @@ static void sj__layout(sj_ctx *c)
                 else
 #endif
                 sj__arrange(c, i);
+#ifndef SJ_NO_DIALOG
+                if (kind == SJ_K_WINDOW) sj__dialog_place(c);
+#endif
                 c->stats.arranged++;
             }
         }
