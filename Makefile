@@ -48,7 +48,7 @@ golden-update: $(O)/golden
 dist-check:
 	tools/amalgamate.sh src | cmp -s - shoji.h || { echo "shoji.h is stale: run make"; exit 1; }
 
-X11LIBS = -lX11 -lXext
+X11LIBS = -lX11 -lXext -lfontconfig -lm
 
 examples: $(O)/settings
 

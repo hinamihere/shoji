@@ -33,15 +33,33 @@ static int sj__zoom(const sj_ctx *c)
     return z < 1 ? 1 : z;
 }
 
-static int sj__line_height(const sj_ctx *c) { return SJ__FONT_LINE * sj__zoom(c); }
-static int sj__ascent(const sj_ctx *c)      { return SJ__FONT_ASCENT * sj__zoom(c); }
+/* px is the font size in device px; the bitmap font ignores it and follows the scale. */
+static int sj__line_height(const sj_ctx *c, int px)
+{
+    int a, lh;
+    if (!c->font.advance) return SJ__FONT_LINE * sj__zoom(c);
+    c->font.metrics(c->font.user, px, &a, &lh);
+    return lh;
+}
+
+static int sj__ascent(const sj_ctx *c, int px)
+{
+    int a, lh;
+    if (!c->font.advance) return SJ__FONT_ASCENT * sj__zoom(c);
+    c->font.metrics(c->font.user, px, &a, &lh);
+    return a;
+}
+
+static int sj__advance(const sj_ctx *c, int px, int cp)
+{
+    if (c->font.advance) return c->font.advance(c->font.user, px, cp);
+    return sj__glyph_for(cp)->adv * sj__zoom(c);
+}
 
 /* Width of one line in px; stops at '\n'. */
-static int sj__text_width(const sj_ctx *c, const char *s, int len)
+static int sj__text_width(const sj_ctx *c, int px, const char *s, int len)
 {
     int i = 0, w = 0;
-    while (i < len && s[i] != '\n') {
-        w += sj__glyph_for(sj__utf8_next(s, len, &i))->adv;
-    }
-    return w * sj__zoom(c);
+    while (i < len && s[i] != '\n') w += sj__advance(c, px, sj__utf8_next(s, len, &i));
+    return w;
 }

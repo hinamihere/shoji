@@ -6,7 +6,13 @@
  *     #include "shoji.h"
  *     #include "shoji_x11.h"
  *
- * Link with -lX11 -lXext. Under a strict -std=c99, also -D_POSIX_C_SOURCE=200809L.
+ * Link with -lX11 -lXext -lfontconfig -lm. Under a strict -std=c99, also
+ * -D_POSIX_C_SOURCE=200809L.
+ *
+ * Text uses the system's sans-serif font (fontconfig) through shoji_tt.h, and
+ * fontconfig finds a fallback font for characters it lacks. Fonts added with
+ * sj_tt_add before the window opens replace it. SJ_NO_TRUETYPE keeps the
+ * built-in bitmap font and drops -lfontconfig -lm.
  *
  * Text input goes through XIM (over-the-spot when the input method offers
  * it). If LC_CTYPE is still "C", opening the window sets it from the
@@ -48,6 +54,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <locale.h>
+#ifndef SJ_NO_TRUETYPE
+#define SHOJI_TT_IMPLEMENTATION
+#include "shoji_tt.h"
+#include <fontconfig/fontconfig.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#endif
 
 static struct {
     Display *dpy;
@@ -285,6 +298,59 @@ static void sj__x_im_open(long mask)
         XSelectInput(sj__x.dpy, sj__x.win, mask | filter);
 }
 
+#ifndef SJ_NO_TRUETYPE
+static struct { char *file; int index; } sj__x_fonts[SJ_TT_FONTS];
+
+/* Maps the file: the pages are shared with every other program using the font. */
+static int sj__x_font_load(const char *file, int index)
+{
+    struct stat st;
+    void *p;
+    int fd, k;
+    for (k = 0; k < SJ_TT_FONTS && sj__x_fonts[k].file; k++)
+        if (!strcmp(sj__x_fonts[k].file, file) && sj__x_fonts[k].index == index) return 0;
+    if (k == SJ_TT_FONTS || (fd = open(file, O_RDONLY | O_CLOEXEC)) < 0) return 0;
+    p = fstat(fd, &st) || st.st_size <= 0 ? MAP_FAILED
+      : mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return 0;
+    posix_madvise(p, (size_t)st.st_size, POSIX_MADV_RANDOM);   /* no read-ahead: a few glyphs */
+    if (!sj_tt_add(p, (long)st.st_size, index)) { munmap(p, (size_t)st.st_size); return 0; }
+    sj__x_fonts[k].file = strdup(file);
+    sj__x_fonts[k].index = index;
+    return 1;
+}
+
+/* The best sans-serif font for the locale; with cp, one that has it. */
+static int sj__x_font_match(int cp)
+{
+    FcPattern *p = FcNameParse((const FcChar8 *)"sans-serif"), *m;
+    FcCharSet *cs = NULL, *has;
+    FcChar8 *file;
+    FcResult r;
+    int index = 0, ok = 0;
+    if (!p) return 0;
+    if (cp) {
+        cs = FcCharSetCreate();
+        FcCharSetAddChar(cs, (FcChar32)cp);
+        FcPatternAddCharSet(p, FC_CHARSET, cs);
+    }
+    FcConfigSubstitute(NULL, p, FcMatchPattern);
+    FcDefaultSubstitute(p);
+    m = FcFontMatch(NULL, p, &r);
+    if (m && FcPatternGetString(m, FC_FILE, 0, &file) == FcResultMatch &&
+        (!cp || (FcPatternGetCharSet(m, FC_CHARSET, 0, &has) == FcResultMatch &&
+                 FcCharSetHasChar(has, (FcChar32)cp)))) {
+        FcPatternGetInteger(m, FC_INDEX, 0, &index);
+        ok = sj__x_font_load((const char *)file, index);
+    }
+    if (m) FcPatternDestroy(m);
+    if (cs) FcCharSetDestroy(cs);
+    FcPatternDestroy(p);
+    return ok;
+}
+#endif
+
 static void sj__x_set_nonblock(int fd)
 {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
@@ -377,6 +443,10 @@ SJ_API int sj_plat_open(sj_ctx *ui, const sj_plat_window *pw)
         }
     }
 
+#ifndef SJ_NO_TRUETYPE
+    if (!sj_tt_count() && sj__x_font_match(0)) sj_tt_finder(sj__x_font_match);
+    sj_tt_use(ui);
+#endif
     XMapWindow(d, sj__x.win);
     sj__x_push_resize(ui);
     return 1;

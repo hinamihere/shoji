@@ -496,13 +496,50 @@ static void test_scroll(void)
     k = sj__edit_caret(ui, &b);
     CHECK(ui->ed.scroll > 0);
     CHECK(k.x >= in.x && k.x + k.w <= in.x + in.w);
-    CHECK_EQ(ui->ed.scroll, sj__text_width(ui, name, 90) - in.w + k.w);   /* end flush right */
+    CHECK_EQ(ui->ed.scroll, sj__text_width(ui, 14, name, 90) - in.w + k.w);   /* end flush right */
     t_key(ui, SJ_KEY_HOME, 0);
     sj_frame(ui);
     CHECK_EQ(ui->ed.scroll, 0);
     t_key(ui, SJ_KEY_TAB, 0);                      /* focus out: the start shows */
     sj_frame(ui);
     CHECK_EQ(ui->ed.node, SJ__NONE);
+}
+
+/* A font engine with 8 px advances at 14 px and a solid 4x6 glyph. */
+static const uint8_t t_ink[24] = { 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                                   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 };
+static void t_metrics(void *u, int px, int *a, int *lh) { (void)u; *a = px; *lh = px + px / 2; }
+static int t_advance(void *u, int px, int cp) { (void)u; (void)cp; return px * 4 / 7; }
+static int t_glyph(void *u, int px, int cp, sj_glyph *g)
+{
+    (void)u; (void)px;
+    if (cp == ' ') return 0;
+    g->a = t_ink; g->stride = 4; g->x = 1; g->y = -6; g->w = 4; g->h = 6;
+    return 1;
+}
+
+static void test_font_engine(void)
+{
+    sj_ctx *ui = t_open(&T, &settings_layout, 400, 300, 256);
+    sj_font f;
+    sj_rect r;
+    int k, ink = 0;
+    memset(&f, 0, sizeof f);
+    f.metrics = t_metrics; f.advance = t_advance; f.glyph = t_glyph;
+    sj_set_font(ui, &f);
+    sj_frame(ui);
+    r = sj_get_rect(ui, ID_SAVE);
+    CHECK_EQ(r.h, 21 + 2 * 6);                    /* line height 21 + pad_y */
+    CHECK_EQ(r.w, 72);                            /* min width: 4 x 8 + 2 x 16 is less */
+    r = sj_get_rect(ui, ID_NOTIFY);
+    for (k = 0; k < r.w; k++) {                   /* the label's ink is the engine's */
+        uint32_t px = T.px[(r.y + r.h / 2) * 400 + r.x + k];
+        ink += px == 0x1F2328u;
+    }
+    CHECK(ink > 0);
+    sj_set_font(ui, NULL);
+    sj_frame(ui);
+    CHECK_EQ(sj_get_rect(ui, ID_SAVE).h, 13 + 2 * 6);
 }
 
 static void test_tab_and_blink(void)
@@ -553,6 +590,7 @@ int main(void)
     test_capacity();
     test_clipboard();
     test_scroll();
+    test_font_engine();
     test_tab_and_blink();
     printf("unit: %d checks, %d failed\n", t_checks, t_fails);
     return t_fails != 0;

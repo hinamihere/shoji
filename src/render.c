@@ -138,12 +138,34 @@ static void sj__raster_round(sj_ctx *c, const sj__cmd *k, int thick)
     }
 }
 
+/* A font engine's glyphs: 8-bit coverage. */
+static void sj__raster_text_aa(sj_ctx *c, const sj__cmd *k, const sj__cmd_text *t, sj_rect clip)
+{
+    int px = k->b, pen = k->x, base = k->y + t->base, i = 0;
+    unsigned a = sj__a256(k->c >> 24);
+    while (i < t->len && pen < clip.x + clip.w) {
+        int cp = sj__utf8_next(t->s, t->len, &i), x, y;
+        sj_glyph g;
+        if (c->font.glyph(c->font.user, px, cp, &g)) {
+            int x0 = SJ__MAX(pen + g.x, clip.x), x1 = SJ__MIN(pen + g.x + g.w, clip.x + clip.w);
+            int y0 = SJ__MAX(base + g.y, clip.y), y1 = SJ__MIN(base + g.y + g.h, clip.y + clip.h);
+            for (y = y0; y < y1; y++) {
+                const uint8_t *row = g.a + (y - base - g.y) * g.stride - (pen + g.x);
+                sj__pixel *p = sj__pixel_at(c, x0, y);
+                for (x = x0; x < x1; x++, p++) sj__plot(p, k->c, a, row[x]);
+            }
+        }
+        pen += c->font.advance(c->font.user, px, cp);
+    }
+}
+
 static void sj__raster_text(sj_ctx *c, const sj__cmd *k, const sj__cmd_text *t)
 {
     sj_rect clip;
-    int z = k->b, pen = k->x, base = k->y + t->base, i = 0;
+    int z = sj__zoom(c), pen = k->x, base = k->y + t->base, i = 0;
     unsigned a = sj__a256(k->c >> 24);
     if (!sj__clip_cmd(c, k, &clip)) return;
+    if (c->font.glyph) { sj__raster_text_aa(c, k, t, clip); return; }
     while (i < t->len && pen < clip.x + clip.w) {
         const sj__glyph *g = sj__glyph_for(sj__utf8_next(t->s, t->len, &i));
         int gx = pen + g->xoff * z, gy = base + g->yoff * z, bw = (g->w + 7) / 8, row, col;
@@ -263,12 +285,12 @@ static void sj__dl_border(sj_ctx *c, sj_rect r, int radius, int thick, uint32_t 
 }
 
 /* box: the line box, starting at the pen position; base: ascent below box.y */
-static void sj__dl_text(sj_ctx *c, sj_rect box, int base, uint32_t color, const char *s, int len)
+static void sj__dl_text(sj_ctx *c, sj_rect box, int px, int base, uint32_t color, const char *s, int len)
 {
     sj__cmd *k;
     sj__cmd_text *t;
     if (!(color >> 24) || len <= 0 || !(k = sj__dl_add(c, SJ__OP_TEXT, box, 2, 1))) return;
-    k->b = (uint16_t)sj__zoom(c);
+    k->b = (uint16_t)px;
     k->c = color;
     t = &((sj__slot *)(void *)k)[1].text;
     t->s = s;

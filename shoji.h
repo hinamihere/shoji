@@ -211,6 +211,23 @@ SJ_API void    sj_push_wake        (sj_ctx *ui);
 SJ_API int32_t sj_frame            (sj_ctx *ui); /* lay out, render, present;
                                                     ms until the next timer or -1 */
 
+/* A font engine, such as the TrueType one in shoji_tt.h. Sizes are device px;
+   without one, text uses the built-in 6x13 bitmap font. */
+typedef struct sj_glyph {
+    const uint8_t *a;        /* 8-bit coverage, row by row */
+    int32_t        stride;
+    int16_t        x, y, w, h; /* box from the pen on the baseline; y < 0 is above */
+} sj_glyph;
+
+typedef struct sj_font {
+    void  *user;
+    void (*metrics)(void *user, int px, int *ascent, int *line_height);
+    int  (*advance)(void *user, int px, int cp);
+    int  (*glyph)(void *user, int px, int cp, sj_glyph *out); /* 0: no ink */
+} sj_font;
+
+SJ_API void sj_set_font(sj_ctx *ui, const sj_font *font); /* NULL: the bitmap font */
+
 /* Offscreen target: render into a caller buffer instead of a window (tests,
    embedded). Set it before the first sj_wait, then hand over the buffer with
    sj_push_resize. Every hook may be NULL. */
@@ -496,6 +513,7 @@ struct sj_ctx {
     uint8_t      corner_clock;
     sj__style    styles[SJ_MAX_STYLES];
     const sj__theme *theme;
+    sj_font          font;                 /* advance NULL: the bitmap font */
 
     uint16_t hot, active, focus;
     uint8_t  focus_visible, key_press, move_pending, mouse_in;
@@ -561,9 +579,10 @@ static int32_t  sj__area(sj_rect r);
 
 static int      sj__utf8_next(const char *s, int len, int *i);
 static const sj__glyph *sj__glyph_for(int cp);
-static int      sj__text_width(const sj_ctx *c, const char *s, int len);
-static int      sj__line_height(const sj_ctx *c);
-static int      sj__ascent(const sj_ctx *c);
+static int      sj__text_width(const sj_ctx *c, int px, const char *s, int len);
+static int      sj__advance(const sj_ctx *c, int px, int cp);
+static int      sj__line_height(const sj_ctx *c, int px);
+static int      sj__ascent(const sj_ctx *c, int px);
 
 static void     sj__layout(sj_ctx *c);
 
@@ -571,7 +590,7 @@ static void     sj__render(sj_ctx *c);
 static void     sj__dl_rect(sj_ctx *c, sj_rect r, uint32_t color);
 static void     sj__dl_rrect(sj_ctx *c, sj_rect r, int radius, uint32_t color);
 static void     sj__dl_border(sj_ctx *c, sj_rect r, int radius, int thick, uint32_t color);
-static void     sj__dl_text(sj_ctx *c, sj_rect box, int base, uint32_t color,
+static void     sj__dl_text(sj_ctx *c, sj_rect box, int px, int base, uint32_t color,
                             const char *s, int len);
 static void     sj__dl_icon(sj_ctx *c, sj_rect r, int icon, uint32_t color);
 static void     sj__dl_clip_push(sj_ctx *c, sj_rect r);
@@ -981,17 +1000,35 @@ static int sj__zoom(const sj_ctx *c)
     return z < 1 ? 1 : z;
 }
 
-static int sj__line_height(const sj_ctx *c) { return SJ__FONT_LINE * sj__zoom(c); }
-static int sj__ascent(const sj_ctx *c)      { return SJ__FONT_ASCENT * sj__zoom(c); }
+/* px is the font size in device px; the bitmap font ignores it and follows the scale. */
+static int sj__line_height(const sj_ctx *c, int px)
+{
+    int a, lh;
+    if (!c->font.advance) return SJ__FONT_LINE * sj__zoom(c);
+    c->font.metrics(c->font.user, px, &a, &lh);
+    return lh;
+}
+
+static int sj__ascent(const sj_ctx *c, int px)
+{
+    int a, lh;
+    if (!c->font.advance) return SJ__FONT_ASCENT * sj__zoom(c);
+    c->font.metrics(c->font.user, px, &a, &lh);
+    return a;
+}
+
+static int sj__advance(const sj_ctx *c, int px, int cp)
+{
+    if (c->font.advance) return c->font.advance(c->font.user, px, cp);
+    return sj__glyph_for(cp)->adv * sj__zoom(c);
+}
 
 /* Width of one line in px; stops at '\n'. */
-static int sj__text_width(const sj_ctx *c, const char *s, int len)
+static int sj__text_width(const sj_ctx *c, int px, const char *s, int len)
 {
     int i = 0, w = 0;
-    while (i < len && s[i] != '\n') {
-        w += sj__glyph_for(sj__utf8_next(s, len, &i))->adv;
-    }
-    return w * sj__zoom(c);
+    while (i < len && s[i] != '\n') w += sj__advance(c, px, sj__utf8_next(s, len, &i));
+    return w;
 }
 /* ---- src/core.c ---- */
 /* Context, memory, tree, binding, events, input dispatch and the loop. */
@@ -1952,6 +1989,20 @@ void sj_push_wake(sj_ctx *c)
 
 /* ---- the loop ------------------------------------------------------------------------------------ */
 
+/* Every text size changes: the same full relayout as a new scale. */
+void sj_set_font(sj_ctx *c, const sj_font *font)
+{
+    unsigned i;
+    sj_rect all;
+    if (!c) return;
+    memset(&c->font, 0, sizeof c->font);
+    if (font && font->metrics && font->advance && font->glyph) c->font = *font;
+    for (i = 0; i < c->n; i++) c->nodes[i].dirty |= SJ__D_LAYOUT | SJ__D_CHILD | SJ__D_PAINT;
+    c->layout_pending = 1;
+    all.x = 0; all.y = 0; all.w = c->win_w; all.h = c->win_h;
+    sj__damage(c, all);
+}
+
 void sj_set_target(sj_ctx *c, const sj_target *t)
 {
     if (!c) return;
@@ -2443,12 +2494,34 @@ static void sj__raster_round(sj_ctx *c, const sj__cmd *k, int thick)
     }
 }
 
+/* A font engine's glyphs: 8-bit coverage. */
+static void sj__raster_text_aa(sj_ctx *c, const sj__cmd *k, const sj__cmd_text *t, sj_rect clip)
+{
+    int px = k->b, pen = k->x, base = k->y + t->base, i = 0;
+    unsigned a = sj__a256(k->c >> 24);
+    while (i < t->len && pen < clip.x + clip.w) {
+        int cp = sj__utf8_next(t->s, t->len, &i), x, y;
+        sj_glyph g;
+        if (c->font.glyph(c->font.user, px, cp, &g)) {
+            int x0 = SJ__MAX(pen + g.x, clip.x), x1 = SJ__MIN(pen + g.x + g.w, clip.x + clip.w);
+            int y0 = SJ__MAX(base + g.y, clip.y), y1 = SJ__MIN(base + g.y + g.h, clip.y + clip.h);
+            for (y = y0; y < y1; y++) {
+                const uint8_t *row = g.a + (y - base - g.y) * g.stride - (pen + g.x);
+                sj__pixel *p = sj__pixel_at(c, x0, y);
+                for (x = x0; x < x1; x++, p++) sj__plot(p, k->c, a, row[x]);
+            }
+        }
+        pen += c->font.advance(c->font.user, px, cp);
+    }
+}
+
 static void sj__raster_text(sj_ctx *c, const sj__cmd *k, const sj__cmd_text *t)
 {
     sj_rect clip;
-    int z = k->b, pen = k->x, base = k->y + t->base, i = 0;
+    int z = sj__zoom(c), pen = k->x, base = k->y + t->base, i = 0;
     unsigned a = sj__a256(k->c >> 24);
     if (!sj__clip_cmd(c, k, &clip)) return;
+    if (c->font.glyph) { sj__raster_text_aa(c, k, t, clip); return; }
     while (i < t->len && pen < clip.x + clip.w) {
         const sj__glyph *g = sj__glyph_for(sj__utf8_next(t->s, t->len, &i));
         int gx = pen + g->xoff * z, gy = base + g->yoff * z, bw = (g->w + 7) / 8, row, col;
@@ -2568,12 +2641,12 @@ static void sj__dl_border(sj_ctx *c, sj_rect r, int radius, int thick, uint32_t 
 }
 
 /* box: the line box, starting at the pen position; base: ascent below box.y */
-static void sj__dl_text(sj_ctx *c, sj_rect box, int base, uint32_t color, const char *s, int len)
+static void sj__dl_text(sj_ctx *c, sj_rect box, int px, int base, uint32_t color, const char *s, int len)
 {
     sj__cmd *k;
     sj__cmd_text *t;
     if (!(color >> 24) || len <= 0 || !(k = sj__dl_add(c, SJ__OP_TEXT, box, 2, 1))) return;
-    k->b = (uint16_t)sj__zoom(c);
+    k->b = (uint16_t)px;
     k->c = color;
     t = &((sj__slot *)(void *)k)[1].text;
     t->s = s;
@@ -2761,6 +2834,9 @@ static void sj__emit_from(sj_ctx *c, unsigned i, int type, int value)
     if (c->desc[i].id) sj__emit(c, type, c->desc[i].id, value, c->mods & 15);
 }
 
+/* The style's font size in device px. */
+static int sj__fpx(const sj_ctx *c, const sj__style *s) { return SJ__MAX(1, sj__px(c, s->font_size)); }
+
 static void sj__draw_ring(sj_ctx *c, sj_rect r, int radius)
 {
     const sj__theme *th = c->theme;
@@ -2769,20 +2845,20 @@ static void sj__draw_ring(sj_ctx *c, sj_rect r, int radius)
 }
 
 /* One line of text at pen x, its line box vertically centred in r. */
-static void sj__draw_line(sj_ctx *c, sj_rect r, int x, uint32_t color, const char *s, int len)
+static void sj__draw_line(sj_ctx *c, sj_rect r, int px, int x, uint32_t color, const char *s, int len)
 {
     sj_rect box;
-    int lh = sj__line_height(c), tw = sj__text_width(c, s, len);
+    int lh = sj__line_height(c, px), tw = sj__text_width(c, px, s, len);
     box.x = sj__c16(x);
     box.y = sj__c16(r.y + (r.h - lh) / 2);
     box.w = sj__c16(tw);
     box.h = sj__c16(lh);
     if (x < r.x || x + tw > r.x + r.w) {
         sj__dl_clip_push(c, r);
-        sj__dl_text(c, box, sj__ascent(c), color, s, len);
+        sj__dl_text(c, box, px, sj__ascent(c, px), color, s, len);
         sj__dl_clip_pop(c);
     } else {
-        sj__dl_text(c, box, sj__ascent(c), color, s, len);
+        sj__dl_text(c, box, px, sj__ascent(c, px), color, s, len);
     }
 }
 
@@ -2901,15 +2977,15 @@ static const char *sj__field_text(const sj_ctx *c, unsigned i, int *len)
 static void sj__w_measure(sj_ctx *c, unsigned i, int *w, int *h)
 {
     const sj__style *s = sj__style_of(c, i);
-    int len, lh = sj__line_height(c), py = sj__px(c, s->pad_y), px = sj__px(c, s->pad_x);
+    int fp = sj__fpx(c, s), len, lh = sj__line_height(c, fp), py = sj__px(c, s->pad_y), px = sj__px(c, s->pad_x);
     const char *t = sj__node_text(c, i, &len);
-    int tw = sj__text_width(c, t, len);
+    int tw = sj__text_width(c, fp, t, len);
     switch (c->desc[i].kind) {
     case SJ_K_LABEL: {                       /* lines break at '\n' only */
         int k, lines = 1, start = 0;
         for (k = 0; k <= len; k++) {
             if (k < len && t[k] != '\n') continue;
-            tw = SJ__MAX(tw, sj__text_width(c, t + start, k - start));
+            tw = SJ__MAX(tw, sj__text_width(c, fp, t + start, k - start));
             if (k < len) lines++;
             start = k + 1;
         }
@@ -2932,7 +3008,7 @@ static void sj__w_measure(sj_ctx *c, unsigned i, int *w, int *h)
         *h = SJ__MAX(lh + 2 * py, sj__px(c, c->theme->thumb));
         break;
     case SJ_K_TEXTFIELD:                     /* independent of the text, so typing never relayouts */
-        *w = c->theme->field_chars * sj__text_width(c, "n", 1) + 2 * px;
+        *w = c->theme->field_chars * sj__text_width(c, fp, "n", 1) + 2 * px;
         *h = lh + 2 * py;
         break;
     default:
@@ -2947,16 +3023,17 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
     const sj__style *s;
     sj_rect r = sj__node_rect(c, i);
     unsigned vs;
-    int len;
+    int len, fp;
     const char *t;
     if (c->desc[i].kind == SJ_K_WINDOW) { sj__dl_rect(c, r, th->window_bg); return; }
     if (sj__traits(c->desc[i].kind) & SJ__T_CONTAINER || c->desc[i].kind == SJ_K_SPACER) return;
     s = sj__style_of(c, i);
+    fp = sj__fpx(c, s);
     vs = sj__vstate(c, i);
     t = sj__node_text(c, i, &len);
     switch (c->desc[i].kind) {
     case SJ_K_LABEL: {
-        int lh = sj__line_height(c), lines = 1, k, start = 0, y, px = sj__px(c, s->pad_x);
+        int lh = sj__line_height(c, fp), lines = 1, k, start = 0, y, px = sj__px(c, s->pad_x);
         unsigned al = c->desc[i].align & 7u;
         uint32_t fg = (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->fg;
         sj__dl_rect(c, r, s->bg);
@@ -2966,14 +3043,14 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
             sj_rect line;
             int tw, x;
             if (k < len && t[k] != '\n') continue;
-            tw = sj__text_width(c, t + start, k - start);
+            tw = sj__text_width(c, fp, t + start, k - start);
             x = r.x + px;
             if (al == SJ_A_CENTER) x = r.x + (r.w - tw) / 2;
             else if (al == SJ_A_END) x = r.x + r.w - px - tw;
             line = r;
             line.y = sj__c16(y);
             line.h = sj__c16(lh);
-            sj__draw_line(c, line, x, fg, t + start, k - start);
+            sj__draw_line(c, line, fp, x, fg, t + start, k - start);
             y += lh;
             start = k + 1;
         }
@@ -2985,7 +3062,7 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
                     : (vs & SJ__VS_HOVER) ? s->bg_hover : s->bg;
         sj__dl_rrect(c, r, rad, bg);
         sj__dl_border(c, r, rad, sj__pxb(c, s->border_w), s->border);
-        sj__draw_line(c, r, r.x + (r.w - sj__text_width(c, t, len)) / 2,
+        sj__draw_line(c, r, fp, r.x + (r.w - sj__text_width(c, fp, t, len)) / 2,
                       (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->fg, t, len);
         if (vs & SJ__VS_RING) sj__draw_ring(c, r, rad);
         break;
@@ -3003,7 +3080,7 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
                                     : (vs & SJ__VS_HOVER) ? s->bg_hover : s->bg);
             sj__dl_border(c, box, rad, sj__pxb(c, s->border_w), s->border);
         }
-        sj__draw_line(c, r, r.x + cs + sj__px(c, th->check_gap),
+        sj__draw_line(c, r, fp, r.x + cs + sj__px(c, th->check_gap),
                       (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->fg, t, len);
         if (vs & SJ__VS_RING) sj__draw_ring(c, box, rad);
         break;
@@ -3038,9 +3115,9 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
         sj__dl_rrect(c, r, rad, (vs & SJ__VS_DISABLED) ? th->disabled_bg : s->bg);
         sj__dl_border(c, r, rad, sj__pxb(c, s->border_w), c->focus == i ? s->accent : s->border);
         if (c->ed.node == i) sj__edit_draw(c, i, inner, fg);
-        else if (n) sj__draw_line(c, inner, inner.x, fg, v, n);
+        else if (n) sj__draw_line(c, inner, fp, inner.x, fg, v, n);
         if (!n && c->desc[i].text != SJ__NONE)
-            sj__draw_line(c, inner, inner.x, th->placeholder, c->strings + c->desc[i].text,
+            sj__draw_line(c, inner, fp, inner.x, th->placeholder, c->strings + c->desc[i].text,
                           (int)strlen(c->strings + c->desc[i].text));
         if (vs & SJ__VS_RING) sj__draw_ring(c, r, rad);
         break;
@@ -3291,8 +3368,8 @@ static sj_rect sj__field_inner(sj_ctx *c, unsigned i)
 static sj_rect sj__edit_caret(sj_ctx *c, const sj__ebuf *b)
 {
     sj_rect r = sj__node_rect(c, c->ed.node), k;
-    int lh = sj__line_height(c);
-    k.x = sj__c16(sj__field_inner(c, c->ed.node).x + sj__text_width(c, b->s, c->ed.cursor) - c->ed.scroll);
+    int fp = sj__fpx(c, sj__style_of(c, c->ed.node)), lh = sj__line_height(c, fp);
+    k.x = sj__c16(sj__field_inner(c, c->ed.node).x + sj__text_width(c, fp, b->s, c->ed.cursor) - c->ed.scroll);
     k.y = sj__c16(r.y + (r.h - lh) / 2);
     k.w = sj__c16(sj__zoom(c));
     k.h = sj__c16(lh);
@@ -3304,8 +3381,9 @@ static void sj__edit_rescroll(sj_ctx *c, const sj__ebuf *b)
 {
     sj__edit *e = &c->ed;
     int W = sj__field_inner(c, e->node).w, cw = sj__zoom(c), s = e->scroll;
-    int cx = sj__text_width(c, b->s, e->cursor), tw = sj__text_width(c, b->s, b->len);
-    int m = SJ__MIN(W / 4, 2 * sj__text_width(c, "n", 1));
+    int fp = sj__fpx(c, sj__style_of(c, e->node));
+    int cx = sj__text_width(c, fp, b->s, e->cursor), tw = sj__text_width(c, fp, b->s, b->len);
+    int m = SJ__MIN(W / 4, 2 * sj__text_width(c, fp, "n", 1));
     if (cx - s < 0) s = SJ__MAX(0, cx - m);
     if (cx - s > W - cw) s = cx - W + cw + m;
     s = SJ__MAX(0, SJ__MIN(s, tw - W + cw));
@@ -3555,10 +3633,10 @@ static int sj__edit_key(sj_ctx *c, unsigned i, int key, int mods)
 
 static int sj__edit_hit(sj_ctx *c, const sj__ebuf *b, int x)
 {
-    int pos = 0, k = 0, z = sj__zoom(c);
+    int pos = 0, k = 0, fp = sj__fpx(c, sj__style_of(c, c->ed.node));
     x -= sj__field_inner(c, c->ed.node).x - c->ed.scroll;
     while (k < b->len) {
-        int at = k, adv = sj__glyph_for(sj__utf8_next(b->s, b->len, &k))->adv * z;
+        int at = k, adv = sj__advance(c, fp, sj__utf8_next(b->s, b->len, &k));
         if (x < pos + adv / 2) return at;
         pos += adv;
     }
@@ -3616,18 +3694,18 @@ static void sj__edit_draw(sj_ctx *c, unsigned i, sj_rect in, uint32_t fg)
     const sj__style *s = sj__style_of(c, i);
     sj_rect r = sj__node_rect(c, i), k;
     sj__ebuf b;
-    int x0 = in.x - e->scroll, a, z;
+    int x0 = in.x - e->scroll, fp = sj__fpx(c, s), a, z;
     sj__edit_load(c, &b);
     a = SJ__MIN(e->anchor, e->cursor);
     z = SJ__MAX(e->anchor, e->cursor);
     if (a != z) {
-        k.x = sj__c16(x0 + sj__text_width(c, b.s, a));
-        k.w = sj__c16(x0 + sj__text_width(c, b.s, z) - k.x);
-        k.h = sj__c16(sj__line_height(c));
+        k.x = sj__c16(x0 + sj__text_width(c, fp, b.s, a));
+        k.w = sj__c16(x0 + sj__text_width(c, fp, b.s, z) - k.x);
+        k.h = sj__c16(sj__line_height(c, fp));
         k.y = sj__c16(r.y + (r.h - k.h) / 2);
         sj__dl_rect(c, sj__intersect(k, in), sj__mix(s->bg, s->accent, 72));
     }
-    if (b.len) sj__draw_line(c, in, x0, fg, b.s, b.len);
+    if (b.len) sj__draw_line(c, in, fp, x0, fg, b.s, b.len);
     if (a == z && e->caret_on && c->win_active) sj__dl_rect(c, sj__edit_caret(c, &b), fg);
 }
 

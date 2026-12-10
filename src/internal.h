@@ -258,6 +258,7 @@ struct sj_ctx {
     uint8_t      corner_clock;
     sj__style    styles[SJ_MAX_STYLES];
     const sj__theme *theme;
+    sj_font          font;                 /* advance NULL: the bitmap font */
 
     uint16_t hot, active, focus;
     uint8_t  focus_visible, key_press, move_pending, mouse_in;
@@ -323,9 +324,10 @@ static int32_t  sj__area(sj_rect r);
 
 static int      sj__utf8_next(const char *s, int len, int *i);
 static const sj__glyph *sj__glyph_for(int cp);
-static int      sj__text_width(const sj_ctx *c, const char *s, int len);
-static int      sj__line_height(const sj_ctx *c);
-static int      sj__ascent(const sj_ctx *c);
+static int      sj__text_width(const sj_ctx *c, int px, const char *s, int len);
+static int      sj__advance(const sj_ctx *c, int px, int cp);
+static int      sj__line_height(const sj_ctx *c, int px);
+static int      sj__ascent(const sj_ctx *c, int px);
 
 static void     sj__layout(sj_ctx *c);
 
@@ -333,7 +335,7 @@ static void     sj__render(sj_ctx *c);
 static void     sj__dl_rect(sj_ctx *c, sj_rect r, uint32_t color);
 static void     sj__dl_rrect(sj_ctx *c, sj_rect r, int radius, uint32_t color);
 static void     sj__dl_border(sj_ctx *c, sj_rect r, int radius, int thick, uint32_t color);
-static void     sj__dl_text(sj_ctx *c, sj_rect box, int base, uint32_t color,
+static void     sj__dl_text(sj_ctx *c, sj_rect box, int px, int base, uint32_t color,
                             const char *s, int len);
 static void     sj__dl_icon(sj_ctx *c, sj_rect r, int icon, uint32_t color);
 static void     sj__dl_clip_push(sj_ctx *c, sj_rect r);

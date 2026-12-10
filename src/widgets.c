@@ -130,6 +130,9 @@ static void sj__emit_from(sj_ctx *c, unsigned i, int type, int value)
     if (c->desc[i].id) sj__emit(c, type, c->desc[i].id, value, c->mods & 15);
 }
 
+/* The style's font size in device px. */
+static int sj__fpx(const sj_ctx *c, const sj__style *s) { return SJ__MAX(1, sj__px(c, s->font_size)); }
+
 static void sj__draw_ring(sj_ctx *c, sj_rect r, int radius)
 {
     const sj__theme *th = c->theme;
@@ -138,20 +141,20 @@ static void sj__draw_ring(sj_ctx *c, sj_rect r, int radius)
 }
 
 /* One line of text at pen x, its line box vertically centred in r. */
-static void sj__draw_line(sj_ctx *c, sj_rect r, int x, uint32_t color, const char *s, int len)
+static void sj__draw_line(sj_ctx *c, sj_rect r, int px, int x, uint32_t color, const char *s, int len)
 {
     sj_rect box;
-    int lh = sj__line_height(c), tw = sj__text_width(c, s, len);
+    int lh = sj__line_height(c, px), tw = sj__text_width(c, px, s, len);
     box.x = sj__c16(x);
     box.y = sj__c16(r.y + (r.h - lh) / 2);
     box.w = sj__c16(tw);
     box.h = sj__c16(lh);
     if (x < r.x || x + tw > r.x + r.w) {
         sj__dl_clip_push(c, r);
-        sj__dl_text(c, box, sj__ascent(c), color, s, len);
+        sj__dl_text(c, box, px, sj__ascent(c, px), color, s, len);
         sj__dl_clip_pop(c);
     } else {
-        sj__dl_text(c, box, sj__ascent(c), color, s, len);
+        sj__dl_text(c, box, px, sj__ascent(c, px), color, s, len);
     }
 }
 
@@ -270,15 +273,15 @@ static const char *sj__field_text(const sj_ctx *c, unsigned i, int *len)
 static void sj__w_measure(sj_ctx *c, unsigned i, int *w, int *h)
 {
     const sj__style *s = sj__style_of(c, i);
-    int len, lh = sj__line_height(c), py = sj__px(c, s->pad_y), px = sj__px(c, s->pad_x);
+    int fp = sj__fpx(c, s), len, lh = sj__line_height(c, fp), py = sj__px(c, s->pad_y), px = sj__px(c, s->pad_x);
     const char *t = sj__node_text(c, i, &len);
-    int tw = sj__text_width(c, t, len);
+    int tw = sj__text_width(c, fp, t, len);
     switch (c->desc[i].kind) {
     case SJ_K_LABEL: {                       /* lines break at '\n' only */
         int k, lines = 1, start = 0;
         for (k = 0; k <= len; k++) {
             if (k < len && t[k] != '\n') continue;
-            tw = SJ__MAX(tw, sj__text_width(c, t + start, k - start));
+            tw = SJ__MAX(tw, sj__text_width(c, fp, t + start, k - start));
             if (k < len) lines++;
             start = k + 1;
         }
@@ -301,7 +304,7 @@ static void sj__w_measure(sj_ctx *c, unsigned i, int *w, int *h)
         *h = SJ__MAX(lh + 2 * py, sj__px(c, c->theme->thumb));
         break;
     case SJ_K_TEXTFIELD:                     /* independent of the text, so typing never relayouts */
-        *w = c->theme->field_chars * sj__text_width(c, "n", 1) + 2 * px;
+        *w = c->theme->field_chars * sj__text_width(c, fp, "n", 1) + 2 * px;
         *h = lh + 2 * py;
         break;
     default:
@@ -316,16 +319,17 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
     const sj__style *s;
     sj_rect r = sj__node_rect(c, i);
     unsigned vs;
-    int len;
+    int len, fp;
     const char *t;
     if (c->desc[i].kind == SJ_K_WINDOW) { sj__dl_rect(c, r, th->window_bg); return; }
     if (sj__traits(c->desc[i].kind) & SJ__T_CONTAINER || c->desc[i].kind == SJ_K_SPACER) return;
     s = sj__style_of(c, i);
+    fp = sj__fpx(c, s);
     vs = sj__vstate(c, i);
     t = sj__node_text(c, i, &len);
     switch (c->desc[i].kind) {
     case SJ_K_LABEL: {
-        int lh = sj__line_height(c), lines = 1, k, start = 0, y, px = sj__px(c, s->pad_x);
+        int lh = sj__line_height(c, fp), lines = 1, k, start = 0, y, px = sj__px(c, s->pad_x);
         unsigned al = c->desc[i].align & 7u;
         uint32_t fg = (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->fg;
         sj__dl_rect(c, r, s->bg);
@@ -335,14 +339,14 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
             sj_rect line;
             int tw, x;
             if (k < len && t[k] != '\n') continue;
-            tw = sj__text_width(c, t + start, k - start);
+            tw = sj__text_width(c, fp, t + start, k - start);
             x = r.x + px;
             if (al == SJ_A_CENTER) x = r.x + (r.w - tw) / 2;
             else if (al == SJ_A_END) x = r.x + r.w - px - tw;
             line = r;
             line.y = sj__c16(y);
             line.h = sj__c16(lh);
-            sj__draw_line(c, line, x, fg, t + start, k - start);
+            sj__draw_line(c, line, fp, x, fg, t + start, k - start);
             y += lh;
             start = k + 1;
         }
@@ -354,7 +358,7 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
                     : (vs & SJ__VS_HOVER) ? s->bg_hover : s->bg;
         sj__dl_rrect(c, r, rad, bg);
         sj__dl_border(c, r, rad, sj__pxb(c, s->border_w), s->border);
-        sj__draw_line(c, r, r.x + (r.w - sj__text_width(c, t, len)) / 2,
+        sj__draw_line(c, r, fp, r.x + (r.w - sj__text_width(c, fp, t, len)) / 2,
                       (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->fg, t, len);
         if (vs & SJ__VS_RING) sj__draw_ring(c, r, rad);
         break;
@@ -372,7 +376,7 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
                                     : (vs & SJ__VS_HOVER) ? s->bg_hover : s->bg);
             sj__dl_border(c, box, rad, sj__pxb(c, s->border_w), s->border);
         }
-        sj__draw_line(c, r, r.x + cs + sj__px(c, th->check_gap),
+        sj__draw_line(c, r, fp, r.x + cs + sj__px(c, th->check_gap),
                       (vs & SJ__VS_DISABLED) ? th->disabled_fg : s->fg, t, len);
         if (vs & SJ__VS_RING) sj__draw_ring(c, box, rad);
         break;
@@ -407,9 +411,9 @@ static void sj__w_draw(sj_ctx *c, unsigned i)
         sj__dl_rrect(c, r, rad, (vs & SJ__VS_DISABLED) ? th->disabled_bg : s->bg);
         sj__dl_border(c, r, rad, sj__pxb(c, s->border_w), c->focus == i ? s->accent : s->border);
         if (c->ed.node == i) sj__edit_draw(c, i, inner, fg);
-        else if (n) sj__draw_line(c, inner, inner.x, fg, v, n);
+        else if (n) sj__draw_line(c, inner, fp, inner.x, fg, v, n);
         if (!n && c->desc[i].text != SJ__NONE)
-            sj__draw_line(c, inner, inner.x, th->placeholder, c->strings + c->desc[i].text,
+            sj__draw_line(c, inner, fp, inner.x, th->placeholder, c->strings + c->desc[i].text,
                           (int)strlen(c->strings + c->desc[i].text));
         if (vs & SJ__VS_RING) sj__draw_ring(c, r, rad);
         break;

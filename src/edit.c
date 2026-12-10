@@ -131,8 +131,8 @@ static sj_rect sj__field_inner(sj_ctx *c, unsigned i)
 static sj_rect sj__edit_caret(sj_ctx *c, const sj__ebuf *b)
 {
     sj_rect r = sj__node_rect(c, c->ed.node), k;
-    int lh = sj__line_height(c);
-    k.x = sj__c16(sj__field_inner(c, c->ed.node).x + sj__text_width(c, b->s, c->ed.cursor) - c->ed.scroll);
+    int fp = sj__fpx(c, sj__style_of(c, c->ed.node)), lh = sj__line_height(c, fp);
+    k.x = sj__c16(sj__field_inner(c, c->ed.node).x + sj__text_width(c, fp, b->s, c->ed.cursor) - c->ed.scroll);
     k.y = sj__c16(r.y + (r.h - lh) / 2);
     k.w = sj__c16(sj__zoom(c));
     k.h = sj__c16(lh);
@@ -144,8 +144,9 @@ static void sj__edit_rescroll(sj_ctx *c, const sj__ebuf *b)
 {
     sj__edit *e = &c->ed;
     int W = sj__field_inner(c, e->node).w, cw = sj__zoom(c), s = e->scroll;
-    int cx = sj__text_width(c, b->s, e->cursor), tw = sj__text_width(c, b->s, b->len);
-    int m = SJ__MIN(W / 4, 2 * sj__text_width(c, "n", 1));
+    int fp = sj__fpx(c, sj__style_of(c, e->node));
+    int cx = sj__text_width(c, fp, b->s, e->cursor), tw = sj__text_width(c, fp, b->s, b->len);
+    int m = SJ__MIN(W / 4, 2 * sj__text_width(c, fp, "n", 1));
     if (cx - s < 0) s = SJ__MAX(0, cx - m);
     if (cx - s > W - cw) s = cx - W + cw + m;
     s = SJ__MAX(0, SJ__MIN(s, tw - W + cw));
@@ -395,10 +396,10 @@ static int sj__edit_key(sj_ctx *c, unsigned i, int key, int mods)
 
 static int sj__edit_hit(sj_ctx *c, const sj__ebuf *b, int x)
 {
-    int pos = 0, k = 0, z = sj__zoom(c);
+    int pos = 0, k = 0, fp = sj__fpx(c, sj__style_of(c, c->ed.node));
     x -= sj__field_inner(c, c->ed.node).x - c->ed.scroll;
     while (k < b->len) {
-        int at = k, adv = sj__glyph_for(sj__utf8_next(b->s, b->len, &k))->adv * z;
+        int at = k, adv = sj__advance(c, fp, sj__utf8_next(b->s, b->len, &k));
         if (x < pos + adv / 2) return at;
         pos += adv;
     }
@@ -456,18 +457,18 @@ static void sj__edit_draw(sj_ctx *c, unsigned i, sj_rect in, uint32_t fg)
     const sj__style *s = sj__style_of(c, i);
     sj_rect r = sj__node_rect(c, i), k;
     sj__ebuf b;
-    int x0 = in.x - e->scroll, a, z;
+    int x0 = in.x - e->scroll, fp = sj__fpx(c, s), a, z;
     sj__edit_load(c, &b);
     a = SJ__MIN(e->anchor, e->cursor);
     z = SJ__MAX(e->anchor, e->cursor);
     if (a != z) {
-        k.x = sj__c16(x0 + sj__text_width(c, b.s, a));
-        k.w = sj__c16(x0 + sj__text_width(c, b.s, z) - k.x);
-        k.h = sj__c16(sj__line_height(c));
+        k.x = sj__c16(x0 + sj__text_width(c, fp, b.s, a));
+        k.w = sj__c16(x0 + sj__text_width(c, fp, b.s, z) - k.x);
+        k.h = sj__c16(sj__line_height(c, fp));
         k.y = sj__c16(r.y + (r.h - k.h) / 2);
         sj__dl_rect(c, sj__intersect(k, in), sj__mix(s->bg, s->accent, 72));
     }
-    if (b.len) sj__draw_line(c, in, x0, fg, b.s, b.len);
+    if (b.len) sj__draw_line(c, in, fp, x0, fg, b.s, b.len);
     if (a == z && e->caret_on && c->win_active) sj__dl_rect(c, sj__edit_caret(c, &b), fg);
 }
 

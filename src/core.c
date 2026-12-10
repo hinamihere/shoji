@@ -956,6 +956,20 @@ void sj_push_wake(sj_ctx *c)
 
 /* ---- the loop ------------------------------------------------------------------------------------ */
 
+/* Every text size changes: the same full relayout as a new scale. */
+void sj_set_font(sj_ctx *c, const sj_font *font)
+{
+    unsigned i;
+    sj_rect all;
+    if (!c) return;
+    memset(&c->font, 0, sizeof c->font);
+    if (font && font->metrics && font->advance && font->glyph) c->font = *font;
+    for (i = 0; i < c->n; i++) c->nodes[i].dirty |= SJ__D_LAYOUT | SJ__D_CHILD | SJ__D_PAINT;
+    c->layout_pending = 1;
+    all.x = 0; all.y = 0; all.w = c->win_w; all.h = c->win_h;
+    sj__damage(c, all);
+}
+
 void sj_set_target(sj_ctx *c, const sj_target *t)
 {
     if (!c) return;

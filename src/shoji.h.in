@@ -211,6 +211,23 @@ SJ_API void    sj_push_wake        (sj_ctx *ui);
 SJ_API int32_t sj_frame            (sj_ctx *ui); /* lay out, render, present;
                                                     ms until the next timer or -1 */
 
+/* A font engine, such as the TrueType one in shoji_tt.h. Sizes are device px;
+   without one, text uses the built-in 6x13 bitmap font. */
+typedef struct sj_glyph {
+    const uint8_t *a;        /* 8-bit coverage, row by row */
+    int32_t        stride;
+    int16_t        x, y, w, h; /* box from the pen on the baseline; y < 0 is above */
+} sj_glyph;
+
+typedef struct sj_font {
+    void  *user;
+    void (*metrics)(void *user, int px, int *ascent, int *line_height);
+    int  (*advance)(void *user, int px, int cp);
+    int  (*glyph)(void *user, int px, int cp, sj_glyph *out); /* 0: no ink */
+} sj_font;
+
+SJ_API void sj_set_font(sj_ctx *ui, const sj_font *font); /* NULL: the bitmap font */
+
 /* Offscreen target: render into a caller buffer instead of a window (tests,
    embedded). Set it before the first sj_wait, then hand over the buffer with
    sj_push_resize. Every hook may be NULL. */
